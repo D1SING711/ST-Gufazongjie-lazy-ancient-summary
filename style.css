@@ -1,0 +1,1215 @@
+/*
+ * 楼层摘要（轻量版）— Floor Summary Lite
+ * 样式：折叠楼层视觉标记 + 输入框旁按钮 + 管理弹窗 + 扩展设置抽屉
+ * 所有颜色都优先使用 SillyTavern 的主题变量，未定义时回退到内置深色默认值。
+ */
+
+.stfs-overlay,
+.stfs-dialog,
+#stfs-settings-host,
+.stfs-launcher {
+    --stfs-accent: #9b87f5;
+    --stfs-accent-soft: rgba(155, 135, 245, 0.16);
+    --stfs-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
+    --stfs-text: var(--SmartThemeBodyColor, #e9e9f2);
+    --stfs-muted: var(--SmartThemeQuoteColor, rgba(233, 233, 242, 0.62));
+    --stfs-bg: var(--SmartThemeBlurTintColor, #1b1d26);
+    --stfs-field-bg: rgba(0, 0, 0, 0.22);
+    --stfs-warn: #e8b04a;
+    --stfs-danger: #e06c6c;
+}
+
+/* ================= 折叠楼层的视觉标记 ================= */
+.mes[is_system="true"] {
+    border-left: 3px solid rgba(255, 170, 60, 0.5);
+}
+
+.mes[is_system="true"] .mes_text {
+    opacity: 0.7;
+}
+
+.stfs-floor-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 18px;
+    vertical-align: middle;
+    cursor: pointer;
+    color: #2b1d05;
+    background: var(--stfs-warn, #e8b04a);
+    white-space: nowrap;
+    user-select: none;
+    transition: filter 0.15s ease;
+}
+
+.stfs-floor-chip:hover {
+    filter: brightness(1.12);
+}
+
+.stfs-floor-chip i {
+    font-size: 10px;
+}
+
+/* ================= 输入框旁的启动按钮 ================= */
+.stfs-launcher {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    align-self: center;
+    width: 32px;
+    height: 32px;
+    margin: 0 4px 0 2px;
+    border-radius: 50%;
+    cursor: pointer;
+    color: var(--stfs-muted);
+    opacity: 0.85;
+    transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.stfs-launcher:hover,
+.stfs-launcher:focus-visible {
+    opacity: 1;
+    color: var(--stfs-accent);
+    background: var(--stfs-accent-soft);
+    outline: none;
+}
+
+.stfs-launcher i {
+    font-size: 16px;
+    pointer-events: none;
+}
+
+/* ================= 扩展设置抽屉（精简版） ================= */
+#stfs-settings-host .stfs-drawer-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 4px 0 8px;
+}
+
+#stfs-settings-host .stfs-drawer-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0;
+}
+
+#stfs-settings-host .stfs-drawer-row label {
+    flex: 0 0 auto;
+    margin: 0;
+    min-width: 120px;
+}
+
+#stfs-settings-host .stfs-drawer-row input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#stfs-settings-host .stfs-drawer-status {
+    font-size: 12px;
+    opacity: 0.8;
+    margin: 6px 0;
+    line-height: 1.5;
+}
+
+#stfs-settings-host .stfs-drawer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 6px 0 8px;
+}
+
+#stfs-settings-host .stfs-drawer-actions .menu_button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+}
+
+#stfs-settings-host .stfs-drawer-note {
+    display: block;
+    font-size: 11px;
+    opacity: 0.65;
+    line-height: 1.5;
+    margin-top: 4px;
+}
+
+/* ================= 弹窗 ================= */
+body.stfs-modal-open {
+    overflow: hidden;
+}
+
+.stfs-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 30000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(2px);
+    font-family: inherit;
+    color: var(--stfs-text);
+}
+
+.stfs-overlay[hidden] {
+    display: none !important;
+}
+
+.stfs-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(900px, 96vw);
+    max-height: min(86vh, 860px);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--stfs-bg);
+    border: 1px solid var(--stfs-border);
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(12px);
+}
+
+.stfs-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 13px 18px 11px;
+    border-bottom: 1px solid var(--stfs-border);
+    background: linear-gradient(180deg, var(--stfs-accent-soft), transparent);
+}
+
+.stfs-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 1.05rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.stfs-title i {
+    color: var(--stfs-accent);
+}
+
+.stfs-version {
+    font-size: 10px;
+    opacity: 0.5;
+    padding: 1px 6px;
+    border: 1px solid var(--stfs-border);
+    border-radius: 999px;
+}
+
+.stfs-spacer {
+    flex: 1 1 auto;
+}
+
+.stfs-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0.75;
+    transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.stfs-icon-btn:hover {
+    opacity: 1;
+    background: rgba(255, 255, 255, 0.08);
+}
+
+/* 快捷运行开关（标题栏电源按钮） */
+.stfs-power-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-accent-soft);
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 11.5px;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.stfs-power-btn:hover {
+    border-color: var(--stfs-accent);
+}
+
+.stfs-power-btn i {
+    font-size: 11px;
+    color: var(--stfs-accent);
+}
+
+.stfs-power-btn.is-off {
+    border-color: var(--stfs-danger);
+    background: transparent;
+    color: var(--stfs-danger);
+}
+
+.stfs-power-btn.is-off i {
+    color: var(--stfs-danger);
+}
+
+/* 暂停时：输入框旁按钮 / 悬浮按钮变暗提示 */
+.stfs-launcher.is-paused,
+.stfs-floating.is-paused {
+    opacity: 0.4;
+    filter: grayscale(1);
+}
+
+/* 概览 chips */
+.stfs-overview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 9px 18px;
+    border-bottom: 1px solid var(--stfs-border);
+    font-size: 12px;
+}
+
+.stfs-chip {
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--stfs-border);
+    opacity: 0.9;
+    white-space: nowrap;
+}
+
+/* Tabs */
+.stfs-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--stfs-border);
+}
+
+.stfs-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 14px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--stfs-muted);
+    font-size: 13px;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.stfs-tab:hover {
+    color: var(--stfs-text);
+}
+
+.stfs-tab.active {
+    color: var(--stfs-text);
+    border-bottom-color: var(--stfs-accent);
+    font-weight: 600;
+}
+
+.stfs-pane {
+    padding: 12px 18px 16px;
+    overflow-y: auto;
+    flex: 1 1 auto;
+    min-height: 120px;
+}
+
+.stfs-pane[hidden] {
+    display: none !important;
+}
+
+.stfs-footer {
+    border-top: 1px solid var(--stfs-border);
+    padding: 8px 18px;
+    font-size: 11px;
+    opacity: 0.65;
+}
+
+/* ================= 按钮 ================= */
+.stfs-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--stfs-border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--stfs-text);
+    font-size: 12.5px;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background 0.15s ease, filter 0.15s ease;
+    white-space: nowrap;
+}
+
+.stfs-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.stfs-btn.primary {
+    background: var(--stfs-accent);
+    border-color: var(--stfs-accent);
+    color: #14111f;
+    font-weight: 600;
+}
+
+.stfs-btn.primary:hover {
+    filter: brightness(1.1);
+}
+
+.stfs-btn.danger {
+    border-color: rgba(224, 108, 108, 0.45);
+}
+
+.stfs-btn.danger:hover {
+    background: rgba(224, 108, 108, 0.16);
+}
+
+.stfs-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.stfs-mini {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--stfs-border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--stfs-text);
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease;
+}
+
+.stfs-mini:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.stfs-mini.primary {
+    background: var(--stfs-accent-soft);
+    border-color: var(--stfs-accent);
+    color: var(--stfs-text);
+    font-weight: 600;
+}
+
+.stfs-mini.danger {
+    color: var(--stfs-danger);
+}
+
+.stfs-mini.danger:hover {
+    background: rgba(224, 108, 108, 0.15);
+}
+
+.stfs-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.stfs-busy {
+    font-size: 12px;
+    color: var(--stfs-warn);
+    opacity: 0.95;
+}
+
+/* ================= 卡片 ================= */
+.stfs-section-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    opacity: 0.85;
+    margin: 10px 0 7px;
+}
+
+.stfs-count {
+    display: inline-block;
+    min-width: 18px;
+    text-align: center;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--stfs-accent-soft);
+    font-size: 11px;
+    margin-left: 4px;
+}
+
+.stfs-card {
+    border: 1px solid var(--stfs-border);
+    border-radius: 10px;
+    padding: 9px 12px 10px;
+    margin-bottom: 10px;
+    background: rgba(255, 255, 255, 0.035);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.stfs-card.is-stale {
+    border-left: 3px solid var(--stfs-warn);
+}
+
+.stfs-card.is-dirty {
+    border-color: var(--stfs-accent);
+}
+
+.stfs-card.stfs-flash {
+    animation: stfs-flash 0.9s ease 2;
+}
+
+@keyframes stfs-flash {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(155, 135, 245, 0); }
+    40% { box-shadow: 0 0 0 3px rgba(155, 135, 245, 0.55); }
+}
+
+.stfs-card-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.stfs-range {
+    font-weight: 700;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.stfs-range i {
+    color: var(--stfs-accent);
+    margin-right: 3px;
+}
+
+.stfs-card-meta {
+    font-size: 11px;
+    opacity: 0.55;
+    white-space: nowrap;
+}
+
+.stfs-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    line-height: 17px;
+    background: rgba(255, 255, 255, 0.08);
+    white-space: nowrap;
+}
+
+.stfs-badge.warn {
+    background: rgba(232, 176, 74, 0.16);
+    color: var(--stfs-warn);
+}
+
+.stfs-badge.merged {
+    background: var(--stfs-accent-soft);
+    color: var(--stfs-accent);
+}
+
+.stfs-card.is-selected {
+    border-color: var(--stfs-accent);
+    background: rgba(155, 135, 245, 0.1);
+}
+
+.stfs-sel-wrap {
+    display: inline-flex;
+    align-items: center;
+    margin: 0;
+    cursor: pointer;
+}
+
+.stfs-sel-wrap input {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    cursor: pointer;
+    accent-color: var(--stfs-accent);
+}
+
+.stfs-mergebar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border: 1px dashed var(--stfs-border);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    font-size: 12px;
+}
+
+.stfs-merge-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.stfs-merge-info {
+    opacity: 0.85;
+    line-height: 1.5;
+}
+
+.stfs-merge-info i {
+    color: var(--stfs-accent);
+    margin-right: 4px;
+}
+
+.stfs-merge-range-label {
+    opacity: 0.85;
+    white-space: nowrap;
+}
+
+.stfs-merge-range {
+    flex: 1 1 120px;
+    min-width: 80px;
+    max-width: 190px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-field-bg);
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.4;
+    margin: 0;
+}
+
+.stfs-merge-range:focus {
+    outline: none;
+    border-color: var(--stfs-accent);
+}
+
+.stfs-merge-range-hint {
+    font-size: 11px;
+    opacity: 0.55;
+}
+
+.stfs-merge-last {
+    font-size: 11.5px;
+    color: var(--stfs-accent);
+    opacity: 0.95;
+    line-height: 1.5;
+}
+
+.stfs-merge-last i {
+    margin-right: 4px;
+}
+
+.stfs-card-text {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 72px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-field-bg);
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 13px;
+    line-height: 1.55;
+    resize: vertical;
+}
+
+.stfs-card-text:focus {
+    outline: none;
+    border-color: var(--stfs-accent);
+    box-shadow: 0 0 0 2px var(--stfs-accent-soft);
+}
+
+.stfs-card-foot {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+    margin-top: 5px;
+}
+
+.stfs-dirty-tag {
+    display: none;
+    font-size: 11px;
+    color: var(--stfs-accent);
+    margin-right: auto;
+}
+
+.stfs-card.is-dirty .stfs-dirty-tag {
+    display: inline;
+}
+
+/* 未摘要楼层：楼号芯片 + 批量补摘 */
+.stfs-missing-box {
+    border: 1px solid var(--stfs-border);
+    border-radius: 10px;
+    padding: 9px 12px 10px;
+    margin-bottom: 10px;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.stfs-missing-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+}
+
+.stfs-missing-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.stfs-missing-title i {
+    color: var(--stfs-accent);
+}
+
+.stfs-floor-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.stfs-floor-chip-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--stfs-border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--stfs-text);
+    font-size: 12px;
+    line-height: 1.5;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.stfs-floor-chip-btn:hover {
+    background: var(--stfs-accent-soft);
+    border-color: var(--stfs-accent);
+}
+
+.stfs-floor-chip-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.stfs-floor-chip-btn.is-failed {
+    border-color: var(--stfs-danger);
+    color: var(--stfs-danger);
+}
+
+.stfs-fail-note {
+    margin-top: 7px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--stfs-danger);
+    opacity: 0.95;
+}
+
+.stfs-fail-note i {
+    margin-right: 4px;
+}
+
+.stfs-fail-note-alone {
+    border: 1px dashed var(--stfs-danger);
+    border-radius: 8px;
+    padding: 6px 10px;
+    margin-bottom: 10px;
+}
+
+.stfs-empty {
+    font-size: 12.5px;
+    opacity: 0.7;
+    line-height: 1.7;
+    padding: 14px 4px;
+    text-align: center;
+}
+
+/* ================= 设置表单 ================= */
+.stfs-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 0 16px;
+}
+
+.stfs-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 10px;
+    min-width: 0;
+}
+
+.stfs-field > label {
+    font-size: 12.5px;
+    opacity: 0.9;
+    margin: 0;
+}
+
+.stfs-field input[type="text"],
+.stfs-field input[type="password"],
+.stfs-field input[type="number"],
+.stfs-field select,
+.stfs-prompt {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-field-bg);
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 1.5;
+    margin: 0;
+}
+
+.stfs-field input:focus,
+.stfs-field select:focus,
+.stfs-prompt:focus {
+    outline: none;
+    border-color: var(--stfs-accent);
+}
+
+.stfs-help {
+    font-size: 11px;
+    opacity: 0.6;
+    margin: 0;
+    line-height: 1.5;
+}
+
+.stfs-muted {
+    font-weight: 400;
+    opacity: 0.6;
+    font-size: 11px;
+}
+
+.stfs-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 2px 0 4px;
+}
+
+.stfs-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.stfs-check input {
+    margin: 0;
+}
+
+.stfs-sub[hidden] {
+    display: none;
+}
+
+.stfs-inline {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.stfs-inline input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.stfs-hr {
+    border: 0;
+    border-top: 1px solid var(--stfs-border);
+    margin: 12px 0 8px;
+    opacity: 0.7;
+}
+
+.stfs-prompt {
+    resize: vertical;
+    min-height: 110px;
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+/* ================= 折叠面板（提示词等） ================= */
+.stfs-acc {
+    border: 1px solid var(--stfs-border);
+    border-radius: 8px;
+    padding: 6px 10px;
+    margin: 8px 0;
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.stfs-acc > summary {
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.6;
+    outline: none;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.stfs-acc > summary::-webkit-details-marker { display: none; }
+
+.stfs-acc > summary::before {
+    content: "▸";
+    display: inline-block;
+    width: 14px;
+    color: var(--stfs-accent);
+    font-size: 12px;
+    transition: transform 0.15s ease;
+}
+
+.stfs-acc[open] > summary::before { transform: rotate(90deg); }
+
+.stfs-acc > summary:hover { color: var(--stfs-accent); }
+
+.stfs-acc-body { margin-top: 6px; }
+
+/* ================= 六种界面风格（覆写弹窗 CSS 变量） ================= */
+/* 1. 暮紫：默认（不覆写） */
+
+/* 2. 樱粉 */
+.stfs-overlay[data-stfs-theme="sakura"],
+.stfs-overlay[data-stfs-theme="sakura"] .stfs-dialog {
+    --stfs-accent: #ff8fb3;
+    --stfs-accent-soft: rgba(255, 143, 179, 0.16);
+    --stfs-bg: #241b22;
+    --stfs-text: #f4e8ee;
+    --stfs-muted: rgba(244, 232, 238, 0.62);
+    --stfs-border: rgba(255, 196, 216, 0.2);
+    --stfs-field-bg: rgba(0, 0, 0, 0.25);
+}
+
+/* 3. 海蓝 */
+.stfs-overlay[data-stfs-theme="ocean"],
+.stfs-overlay[data-stfs-theme="ocean"] .stfs-dialog {
+    --stfs-accent: #4db8e8;
+    --stfs-accent-soft: rgba(77, 184, 232, 0.16);
+    --stfs-bg: #15222c;
+    --stfs-text: #e4f0f7;
+    --stfs-muted: rgba(228, 240, 247, 0.62);
+    --stfs-border: rgba(120, 200, 235, 0.22);
+    --stfs-field-bg: rgba(0, 0, 0, 0.25);
+}
+
+/* 4. 森绿 */
+.stfs-overlay[data-stfs-theme="forest"],
+.stfs-overlay[data-stfs-theme="forest"] .stfs-dialog {
+    --stfs-accent: #6fcf9a;
+    --stfs-accent-soft: rgba(111, 207, 154, 0.16);
+    --stfs-bg: #15241c;
+    --stfs-text: #e6f2ea;
+    --stfs-muted: rgba(230, 242, 234, 0.62);
+    --stfs-border: rgba(120, 210, 160, 0.2);
+    --stfs-field-bg: rgba(0, 0, 0, 0.25);
+}
+
+/* 5. 琥珀 */
+.stfs-overlay[data-stfs-theme="amber"],
+.stfs-overlay[data-stfs-theme="amber"] .stfs-dialog {
+    --stfs-accent: #f0a83c;
+    --stfs-accent-soft: rgba(240, 168, 60, 0.16);
+    --stfs-bg: #241d12;
+    --stfs-text: #f4ebd9;
+    --stfs-muted: rgba(244, 235, 217, 0.62);
+    --stfs-border: rgba(240, 190, 100, 0.22);
+    --stfs-field-bg: rgba(0, 0, 0, 0.25);
+}
+
+/* 6. 墨灰极简 */
+.stfs-overlay[data-stfs-theme="mono"],
+.stfs-overlay[data-stfs-theme="mono"] .stfs-dialog {
+    --stfs-accent: #d4d4de;
+    --stfs-accent-soft: rgba(255, 255, 255, 0.12);
+    --stfs-bg: #17171a;
+    --stfs-text: #e7e7ee;
+    --stfs-muted: rgba(231, 231, 238, 0.6);
+    --stfs-border: rgba(255, 255, 255, 0.18);
+    --stfs-field-bg: rgba(255, 255, 255, 0.05);
+}
+
+/* ================= 右下角悬浮按钮 ================= */
+.stfs-floating {
+    position: fixed;
+    right: 16px;
+    bottom: 96px;
+    z-index: 25000;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    color: #14111f;
+    background: #9b87f5;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    opacity: 0.92;
+    transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.stfs-floating:hover {
+    opacity: 1;
+    transform: scale(1.06);
+}
+
+.stfs-floating i {
+    font-size: 18px;
+    pointer-events: none;
+}
+
+/* 魔法棒扩展菜单里的菜单项 */
+#stfs_menu_item { cursor: pointer; }
+
+/* ================= 数据统计页 ================= */
+.stfs-stat-cards {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.stfs-stat-card {
+    flex: 1 1 160px;
+    min-width: 150px;
+    padding: 10px 12px;
+    border: 1px solid var(--stfs-border);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.stfs-stat-num {
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--stfs-accent);
+    line-height: 1.25;
+}
+
+.stfs-stat-cap {
+    font-size: 12px;
+    opacity: 0.85;
+    margin-top: 2px;
+}
+
+.stfs-stat-sub {
+    font-size: 11px;
+    opacity: 0.6;
+    margin-top: 3px;
+}
+
+.stfs-stat-empty .stfs-stat-num { opacity: 0.4; }
+
+.stfs-stats-sec { margin-bottom: 14px; }
+
+.stfs-stat-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.stfs-stat-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.03);
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.stfs-stat-k {
+    opacity: 0.75;
+    flex: 0 0 auto;
+}
+
+.stfs-stat-v {
+    text-align: right;
+    word-break: break-word;
+}
+
+.stfs-req-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.stfs-req-item {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.03);
+    font-size: 11.5px;
+    line-height: 1.5;
+}
+
+/* ================= 导入旧总结 ================= */
+.stfs-import-box {
+    border: 1px solid var(--stfs-border);
+    border-radius: 10px;
+    padding: 9px 12px 10px;
+    margin-bottom: 10px;
+    background: rgba(255, 255, 255, 0.03);
+}
+
+.stfs-import-box[hidden] { display: none; }
+
+.stfs-import-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+}
+
+.stfs-import-row input[type="number"] {
+    width: 90px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-field-bg);
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 12.5px;
+    margin: 0;
+}
+
+/* ================= 临时显示被隐藏的楼层 ================= */
+.stfs-reveal-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 6px 0 8px;
+}
+
+.stfs-reveal-chip {
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-field-bg);
+    color: var(--stfs-text);
+    font-size: 11.5px;
+    line-height: 1.7;
+    cursor: pointer;
+}
+
+.stfs-reveal-chip:hover {
+    border-color: var(--stfs-accent);
+    color: var(--stfs-accent);
+}
+
+.stfs-reveal-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+}
+
+.stfs-reveal-row input[type="text"] {
+    flex: 1 1 180px;
+    min-width: 140px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-field-bg);
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 12.5px;
+    margin: 0;
+}
+
+/* ================= 摘要卡片的剧情时间标签（可点击修改） ================= */
+.stfs-time-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--stfs-border);
+    background: var(--stfs-accent-soft);
+    color: var(--stfs-text);
+    font-size: 11px;
+    line-height: 1.7;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.stfs-time-chip:hover {
+    border-color: var(--stfs-accent);
+}
+
+.stfs-time-chip i {
+    color: var(--stfs-accent);
+    font-size: 10px;
+}
+
+.stfs-time-chip.empty {
+    background: transparent;
+    border-style: dashed;
+    opacity: 0.6;
+}
+
+.stfs-time-chip.empty:hover {
+    opacity: 1;
+}
+
+/* ================= 响应式 ================= */
+@media (max-width: 640px) {
+    .stfs-overlay {
+        padding: 10px;
+    }
+
+    .stfs-dialog {
+        width: 100%;
+        max-height: 92vh;
+    }
+
+    .stfs-pane {
+        padding: 10px 12px 14px;
+    }
+
+    .stfs-header,
+    .stfs-overview,
+    .stfs-footer {
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+}
