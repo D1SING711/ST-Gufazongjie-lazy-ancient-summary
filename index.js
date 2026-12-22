@@ -1,10 +1,10 @@
 // @ts-nocheck
-// 懒人古法总结 v1.9.0（完全独立、无任何其它扩展依赖）
+// 懒人古法总结 v1.9.1（完全独立、无任何其它扩展依赖）
 //
 // 功能：
 //  - 摘要按楼层独立：每层 AI 回复可生成一条摘要（以楼层号标识，如 #28），保存在「摘要库存」
 //    （chatMetadata.st_floor_summary.entries，随聊天文件持久化）；
-//  - 发送前自动总结：用户下一次发送消息时，自动总结「上一楼的 AI 回复」；总结完成前拦截发送并提示，
+//  - 发送新消息时自动总结：只在新发送用户消息后的普通生成里，自动总结「上一楼的 AI 回复」；重新生成不触发，
 //    完成后自动继续发送这条消息；
 //  - 合并总结：在摘要库存里手动勾选 ≥2 条摘要，可让 LLM 合并成一条区间「合并总结」；
 //  - 折叠：超过「保留最近 AI 消息数」的楼层用 ST 原生 is_system 隐藏，其摘要注入上下文。
@@ -251,6 +251,7 @@ let mountTries = 0;
 let mountTimer = 0;
 let suppressInterceptor = false;  // 摘要请求自身触发的生成拦截器直接跳过（防递归 / 防自等）
 let batchApprovedAt = 0;          // 用户在发送确认框里同意「批量补摘」的时间戳
+let pendingUserSend = null;       // MESSAGE_SENT 刚插入的新用户消息对象（只供紧接着的普通生成消费）
 const dirtyEntries = new Map();   // 面板里尚未保存的编辑：entryId -> text
 const selectedEntries = new Set();// 勾选待合并的条目 id
 let mergeRangeText = '';          // 合并栏「按楼层范围选」输入框的记忆值
@@ -299,7 +300,7 @@ function settings() {
         role: 'system',         // system | user | assistant
         scan: false,            // 是否参与世界书扫描
         include_first: false,   // 保护第 0 楼（角色问候语）不折叠（默认否）
-        auto_floor: true,       // 发送前自动总结上一楼 AI 回复
+        auto_floor: true,       // 发送新消息时自动总结上一楼 AI 回复（重新生成 / 继续生成不触发）
         timeline: true,         // 摘要附带时间线（剧情内时间标注 + 楼层发送时间）
         time_anchor: false,     // 正文时间锚点：给正文生成发系统消息，要求 AI 在回复首尾输出 <bbs_start>/<bbs_end> 时间标签（需 timeline 开启）
         anchor_regex_hide: true, // 自动在酒馆「正则」里注册一条仅显示（markdownOnly）的全局脚本，隐藏正文里的 <bbs_start>/<bbs_end> 标签
@@ -1182,7 +1183,7 @@ function buildContextBlock(excludeFrom, excludeTo) {
     return `【当前对话上下文（截至第 ${limitTo} 楼，只含目标楼层之前的内容；仅供理解剧情与时间线参考，不要复述）】\n${parts.join('\n\n')}\n【上下文结束】`;
 }
 
-/** 记录某层摘要失败（插件内标注：未摘要楼层芯片上的 ⚠；下次发送时自动重试） */
+/** 记录某层摘要失败（插件内标注：未摘要楼层芯片上的 ⚠；下次发送新消息时自动重试） */
 function markFloorFailure(floor, e) {
     try {
         const st = store();
@@ -1782,6 +1783,39 @@ function findLastAiFloor() {
 }
 
 /**
+ * 记录用户刚发送的新消息（MESSAGE_SENT）。
+ * MESSAGE_SENT 也会被旁白 / 评论 / 静默转正文等非用户消息触发，因此必须核验 is_user 且在末尾。
+ */
+function onUserMessageSent(messageId) {
+    try {
+        refreshCtx();
+        const chat = ctx?.chat || [];
+        const index = Number(messageId);
+        const message = Number.isInteger(index) ? chat[index] : null;
+        if (message?.is_user === true && index === chat.length - 1) {
+            pendingUserSend = message;
+        }
+    } catch (e) { warn('记录新发送的用户消息失败', e); }
+}
+
+/**
+ * 判断本次生成是否就是「发送新消息」触发的那一次，并消费标记。
+ * - 只认普通生成：新版 type 为 'normal'，SillyTavern 1.12.x 的普通发送为 undefined；
+ * - regenerate / swipe / continue 等，以及群聊重新生成、群聊同一轮的后续成员、工具续写，都不算；
+ * - 必须有 MESSAGE_SENT 刚刚插入的用户消息对象作凭据，不能仅凭 type 判断
+ *   （群聊重新生成 / 后续成员内部也用 'normal' 调用 Generate）。
+ */
+function consumeNewUserSend(type) {
+    const t = String(type ?? '').trim().toLowerCase();
+    if (t.includes('quiet')) return false; // 不消费，避免其它扩展的静默生成抢走标记
+    const sent = pendingUserSend;
+    pendingUserSend = null;
+    if (t !== '' && t !== 'normal') return false;
+    const chat = ctx?.chat || [];
+    return !!sent && chat.length > 0 && chat[chat.length - 1] === sent;
+}
+
+/**
  * 用户尝试发送消息时调用（捕获阶段 click / Enter）。
  * 返回 true 表示已拦截（需要阻止事件继续传播）。
  */
@@ -1864,7 +1898,7 @@ async function runPreSendSummaries() {
     busyLabel = `补摘摘要中（${missing.length ? missing.length + ' 层缺失' : ''}${lastStale ? ' · 刷新最后一楼' : ''}）…`;
     updateAllUi();
     try {
-        // 1) 重试上次失败的楼层（用户要求：下次发送时自动重新补摘）
+        // 1) 重试上次失败的楼层（用户要求：下次发送新消息时自动重新补摘）
         for (const f of failedFloors) {
             const chat = ctx.chat || [];
             if (!isAiFloor(chat[f])) { if (st.failures) delete st.failures[f]; continue; }
@@ -1877,7 +1911,7 @@ async function runPreSendSummaries() {
                 else if (ce) await summarizeFloor(f, { entry: ce });
                 else await summarizeFloor(f);
             } catch (e) {
-                toastr?.warning?.(`#${f} 楼摘要失败：${String(e?.message || e)}（已放行消息，下次发送时会自动重试）`);
+                toastr?.warning?.(`#${f} 楼摘要失败：${String(e?.message || e)}（已放行消息，下次发送新消息时会自动重试）`);
             }
         }
         // 2) 其它缺失摘要的 AI 楼层（含最后一楼）
@@ -1887,7 +1921,7 @@ async function runPreSendSummaries() {
             updateAllUi();
             try { await summarizeFloor(f); }
             catch (e) {
-                toastr?.warning?.(`#${f} 楼摘要失败：${String(e?.message || e)}（已放行消息，下次发送时会自动重试）`);
+                toastr?.warning?.(`#${f} 楼摘要失败：${String(e?.message || e)}（已放行消息，下次发送新消息时会自动重试）`);
             }
         }
         // 3) 最后一楼已有条目但过期 → 重新生成
@@ -1915,11 +1949,13 @@ async function runPreSendSummaries() {
 /* ------------------------------------------------------------------ */
 
 globalThis.stFloorSummaryInterceptor = async (chat, contextSize, abort, type) => {
+    let isNewUserSend = false;
     try {
         refreshCtx(); // 拦截器可能在上一次 await / 切换聊天之后被调用 → 取最新 context
         if (!ctx || !settings().enabled) return;
-        if (!isRealGeneration(type)) return;      // 摘要自身的 quiet 请求不参与，防递归
         if (suppressInterceptor) return;          // 摘要 API 调用触发的生成不再进入本逻辑
+        isNewUserSend = consumeNewUserSend(type);
+        if (!isRealGeneration(type)) return;      // 摘要自身的 quiet 请求不参与，防递归
         if (busy) {
             // 其它摘要任务还在进行：用户消息已入聊天，等它完成后继续（不再 abort）
             toastr?.info?.('古法摘要：等待正在进行的摘要任务完成后再把消息发给 AI…');
@@ -1934,7 +1970,8 @@ globalThis.stFloorSummaryInterceptor = async (chat, contextSize, abort, type) =>
             injectSummary();
         } catch (e) { console.warn('[古法摘要] 同步折叠失败', e); }
 
-        if (settings().auto_floor) {
+        // 自动补摘只在「发送新消息」时执行；重新生成 / 切换回复 / 继续生成只同步折叠与注入
+        if (settings().auto_floor && isNewUserSend) {
             const go = await runPreSendSummaries();
             if (go === false) { abort?.(true); return; }
         }
@@ -1989,6 +2026,7 @@ function registerEvents() {
         else eventSource.on(aiRendered, onNewAiMessage);
     } catch { eventSource.on(aiRendered, onNewAiMessage); }
 
+    on(eventTypes.MESSAGE_SENT ?? 'message_sent', onUserMessageSent);
     on(eventTypes.MESSAGE_EDITED ?? 'message_edited', onChatStructureChanged);
     on(eventTypes.MESSAGE_DELETED ?? 'message_deleted', onChatStructureChanged);
     on(eventTypes.MESSAGE_SWIPED ?? 'message_swiped', onChatStructureChanged);
@@ -2001,6 +2039,7 @@ function registerEvents() {
         refreshCtx();
         dirtyEntries.clear();
         selectedEntries.clear();
+        pendingUserSend = null;
         batchApprovedAt = 0;
         mergeRangeText = '';
         summarySearch = '';
@@ -2061,7 +2100,7 @@ const DRAWER_HTML = `
             <button id="stfs_open_btn" class="menu_button menu_button_icon" type="button"><i class="fa-solid fa-scroll"></i><span>打开摘要库存</span></button>
             <button id="stfs_drawer_update" class="menu_button menu_button_icon" type="button"><i class="fa-solid fa-wand-magic-sparkles"></i><span>补齐缺失摘要</span></button>
         </div>
-        <small class="stfs-drawer-note">摘要按楼层独立保存在「摘要库存」里（#N）。下一次发送消息前会自动总结上一楼的 AI 回复；总结未完成时会拦住发送并提示。在面板里可以编辑、重新生成，或勾选多条合并成「合并总结」。</small>
+        <small class="stfs-drawer-note">摘要按楼层独立保存在「摘要库存」里（#N）。下一次发送新消息时，会自动总结上一楼的 AI 回复（重新生成 / 继续生成不会触发）；摘要未完成时会拦住发送并提示。在面板里可以编辑、重新生成，或勾选多条合并成「合并总结」。</small>
     </div>
 </div>`;
 
@@ -2301,7 +2340,7 @@ const MODAL_HTML = `
             <label class="stfs-check"><input id="stfs_s_scan" type="checkbox" /> <span>摘要参与世界书扫描</span></label>
             <label class="stfs-check"><input id="stfs_s_inject_warn" type="checkbox" /> <span>注入体量预警（摘要注入占上下文比例超过阈值时提醒）</span></label>
         </div>
-        <p class="stfs-help">开启「发送前自动总结上一楼」后：发送时你的消息照常发出，插件先补完所需摘要再把消息交给 AI（补摘失败会放行并标注 ⚠，下次发送自动重试）。开启「时间线」后：摘要从剧情内时间起头（形如【2086/8/30 07:40 - 18:15】内容……）；关闭则摘要不含时间线。</p>
+        <p class="stfs-help">开启「发送前自动总结上一楼」后：只有发送新消息时才会补摘——你的消息照常发出，插件先补完所需摘要再把它交给 AI（补摘失败会放行并标注 ⚠，下次发送新消息时自动重试）；点「下一条回复（重新生成）」、重新生成或继续生成不会触发自动补摘。开启「时间线」后：摘要从剧情内时间起头（形如【2086/8/30 07:40 - 18:15】内容……）；关闭则摘要不含时间线。</p>
         <p class="stfs-help">「摘要时读取当前上下文」：关闭时每层摘要只读本楼原文（+ 上一层用户消息作参考）；开启后在摘要提示词里附上「目标楼层之前的摘要 + 截至目标楼层为止的可见楼层原文」（只从要摘要的楼层往前读，<b>不读后面的楼层</b>）。被折叠隐藏的楼层不读取，也不包含角色卡等内容（世界书见下面的「摘要时读取世界书」开关）；所有副 API 模式都一样。会多一些 token 消耗。</p>
         <p class="stfs-help">「摘要时读取世界书」：开启后，摘要请求会附带按当前可见楼层文本扫描命中的世界书条目（调用酒馆 getWorldInfoPrompt，dry run 不触发事件）；关闭则不读。带入的设定文本也会算进「上次摘要请求」的 token 里。</p>
 
@@ -2349,7 +2388,7 @@ const MODAL_HTML = `
             <div class="stfs-field">
                 <label for="stfs_s_timeout">API 响应超时（秒）</label>
                 <input id="stfs_s_timeout" type="number" min="5" max="3600" step="5" />
-                <p class="stfs-help">单次摘要 API 请求的等待上限，默认 180 秒；超时直接算失败（放行消息并标注摘要失败，下次发送时自动重试）。</p>
+                <p class="stfs-help">单次摘要 API 请求的等待上限，默认 180 秒；超时直接算失败（放行消息并标注摘要失败，下次发送新消息时自动重试）。</p>
             </div>
         </div>
 
@@ -2904,7 +2943,7 @@ function regenStaleEntries() {
                 warn('重新生成过期摘要失败', e, err);
             }
         }
-        toastr?.success?.(`已重新生成 ${done} 条过期摘要${failed ? `，失败 ${failed} 条（已标 ⚠，下次发送自动重试）` : ''}`);
+        toastr?.success?.(`已重新生成 ${done} 条过期摘要${failed ? `，失败 ${failed} 条（已标 ⚠，下次发送新消息时自动重试）` : ''}`);
     });
 }
 
@@ -2952,12 +2991,12 @@ function renderEntriesInner() {
                 ${missing.map(f => {
                     const fail = failures[f];
                     const tip = fail
-                        ? `摘要失败：${fail.message || '未知错误'}（下次发送时会自动重试）`
+                        ? `摘要失败：${fail.message || '未知错误'}（下次发送新消息时会自动重试）`
                         : `点击生成 #${f} 楼摘要`;
                     return `<button class="stfs-floor-chip-btn${fail ? ' is-failed' : ''}" type="button" data-stfs-gen-floor="${f}" title="${esc(tip)}" ${busy ? 'disabled' : ''}>#${f}${fail ? ' ⚠' : ''}</button>`;
                 }).join('')}
             </div>
-            ${failedCount ? `<div class="stfs-fail-note"><i class="fa-solid fa-triangle-exclamation"></i> 有 ${failedCount} 层摘要失败（已标 ⚠）：已放行消息；下次发送时会自动重试，也可点楼号手动补摘。</div>` : ''}
+            ${failedCount ? `<div class="stfs-fail-note"><i class="fa-solid fa-triangle-exclamation"></i> 有 ${failedCount} 层摘要失败（已标 ⚠）：已放行消息；下次发送新消息时会自动重试，也可点楼号手动补摘。</div>` : ''}
         </div>`);
     } else if (Object.keys(failures).length) {
         out.push(`<div class="stfs-fail-note stfs-fail-note-alone"><i class="fa-solid fa-triangle-exclamation"></i> 之前有 ${Object.keys(failures).length} 层摘要失败，但对应楼层都已不在未摘要列表里（可能已被删除/已补摘）。</div>`);
