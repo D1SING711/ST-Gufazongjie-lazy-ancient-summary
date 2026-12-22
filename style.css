@@ -830,6 +830,10 @@ body.stfs-modal-open {
     margin: 0;
 }
 
+.stfs-check[hidden] {
+    display: none;
+}
+
 .stfs-sub[hidden] {
     display: none;
 }
@@ -838,6 +842,16 @@ body.stfs-modal-open {
     display: flex;
     gap: 6px;
     align-items: center;
+}
+
+/* 副 API 已保存配置下拉 / 模型下拉 */
+#stfs_s_saved_profile {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.stfs-model-pick {
+    margin-top: 4px !important;
 }
 
 .stfs-inline input {
@@ -1111,29 +1125,6 @@ body.stfs-modal-open {
 }
 
 /* ================= 临时显示被隐藏的楼层 ================= */
-.stfs-reveal-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    margin: 6px 0 8px;
-}
-
-.stfs-reveal-chip {
-    padding: 1px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--stfs-border);
-    background: var(--stfs-field-bg);
-    color: var(--stfs-text);
-    font-size: 11.5px;
-    line-height: 1.7;
-    cursor: pointer;
-}
-
-.stfs-reveal-chip:hover {
-    border-color: var(--stfs-accent);
-    color: var(--stfs-accent);
-}
-
 .stfs-reveal-row {
     display: flex;
     align-items: center;
@@ -1212,4 +1203,110 @@ body.stfs-modal-open {
         padding-left: 12px;
         padding-right: 12px;
     }
+}
+
+/* ================= v1.8：搜索 / 筛选 / 批量维护 / 注入预警 ================= */
+.stfs-filterbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 6px;
+}
+
+.stfs-search-wrap {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1 1 180px;
+    min-width: 150px;
+    border: 1px solid var(--stfs-border);
+    border-radius: 8px;
+    padding: 3px 8px;
+    background: var(--stfs-field-bg);
+}
+
+.stfs-search-wrap i {
+    font-size: 11px;
+    opacity: 0.6;
+}
+
+.stfs-search-wrap input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--stfs-text);
+    font: inherit;
+    font-size: 12.5px;
+    outline: none;
+    padding: 2px 0;
+    margin: 0;
+    height: auto;
+}
+
+.stfs-filter-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.stfs-filter-chip {
+    border: 1px solid var(--stfs-border);
+    background: transparent;
+    color: var(--stfs-text);
+    border-radius: 999px;
+    padding: 1px 9px;
+    font-size: 11px;
+    cursor: pointer;
+    opacity: 0.75;
+}
+
+.stfs-filter-chip:hover {
+    opacity: 1;
+    border-color: var(--stfs-accent);
+}
+
+.stfs-filter-chip.active {
+    opacity: 1;
+    border-color: var(--stfs-accent);
+    background: var(--stfs-accent-soft);
+}
+
+.stfs-maint-box {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    align-items: center;
+    border: 1px solid var(--stfs-border);
+    border-radius: 8px;
+    padding: 6px 9px;
+    margin-bottom: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    font-size: 12px;
+}
+
+.stfs-maint-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.stfs-maint-item i {
+    opacity: 0.75;
+}
+
+.stfs-inject-warn {
+    border: 1px solid var(--stfs-warn);
+    color: var(--stfs-warn);
+    border-radius: 8px;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    line-height: 1.5;
+    background: rgba(232, 176, 74, 0.08);
+}
+
+.stfs-inject-warn i {
+    margin-right: 4px;
 }

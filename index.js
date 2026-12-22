@@ -1,5 +1,5 @@
 // @ts-nocheck
-// 懒人古法总结 v1.4.1（完全独立、无任何其它扩展依赖）
+// 懒人古法总结 v1.9.0（完全独立、无任何其它扩展依赖）
 //
 // 功能：
 //  - 摘要按楼层独立：每层 AI 回复可生成一条摘要（以楼层号标识，如 #28），保存在「摘要库存」
@@ -31,15 +31,169 @@ const DEFAULT_PROMPT = [
     '5. 直接输出摘要正文，不要任何前言、标题或楼层号。',
 ].join('\n');
 
-const DEFAULT_MERGE_PROMPT = [
-    '你是剧情摘要整理助手。下面给出同一段聊天中、按楼层顺序排列的若干条摘要（带楼层号）。',
-    '请把它们合并成一份完整的「合并总结」：',
-    '1. 去掉重复与已经过时的细节，保留所有仍然重要的人物、事件、约定、状态、物品与因果关系；',
-    '2. 按时间顺序或主题组织，用第三人称客观写法，不要评价、不要续写；',
-    '3. 不要编造未出现的信息；保留具体的人名、地名、数字；',
-    '4. 使用与这些摘要相同的语言；篇幅不超过原摘要总字数，建议 300 字以内；',
-    '5. 直接输出合并后的正文，不要标题、不要解释、不要逐条重复楼层号。',
-].join('\n');
+// 摘要风格 / 长度预设（选择后会填入「每层摘要提示词」；手动改过提示词即变成「自定义」）
+const SUMMARY_STYLE_PRESETS = [
+    {
+        id: 'minimal',
+        label: '极简（50 字内）',
+        text: [
+            '你是剧情摘要助手。请为下面这一层 AI 回复写一条极简摘要（50 字以内）。',
+            '要求：',
+            '1. 只保留：谁做了什么、结果如何、必须记住的关键信息（承诺 / 决定 / 物品 / 状态变化）。',
+            '2. 第三人称客观陈述；不要评价、不要续写、不要复述原文；不要标题 / 楼层号 / 前言。',
+            '3. 使用与对话相同的语言；直接输出摘要正文。',
+        ].join('\n'),
+    },
+    {
+        id: 'standard',
+        label: '标准（约 150 字，默认）',
+        text: DEFAULT_PROMPT,
+    },
+    {
+        id: 'detailed',
+        label: '详细（200–300 字，保留关键细节）',
+        text: [
+            '你是剧情摘要助手。请为下面这一层 AI 回复写一条较详细的摘要（200–300 字）。',
+            '要求：',
+            '1. 按发生顺序写清：这一楼发生了什么、人物（含称呼）说了什么关键内容、作出的承诺 / 决定、关系或态度的变化、场景与时间的推进、重要物品与数字。',
+            '2. 可以保留极少量关键对白原句（用引号）；不要评价、不要续写、不要抒情。',
+            '3. 使用与对话相同的语言；不要标题 / 楼层号 / 前言；直接输出摘要正文。',
+        ].join('\n'),
+    },
+];
+
+function currentPromptStyle(s) {
+    const p = String(s?.prompt || '').trim() || DEFAULT_PROMPT;
+    for (const preset of SUMMARY_STYLE_PRESETS) {
+        if (preset.text.trim() === p) return preset.id;
+    }
+    return 'custom';
+}
+
+/** 选择摘要风格预设：把预设文本填进「每层摘要提示词」 */
+function applyPromptStyle(id) {
+    if (id === 'custom') return;
+    const preset = SUMMARY_STYLE_PRESETS.find(p => p.id === id);
+    if (!preset) return;
+    const s = settings();
+    s.prompt = preset.text;
+    saveSettings();
+    const ta = modalRoot?.querySelector('#stfs_s_prompt');
+    if (ta) ta.value = preset.text;
+    const sel = modalRoot?.querySelector('#stfs_s_style');
+    if (sel) sel.value = preset.id;
+    toastr?.info?.(`已切换摘要预设：${preset.label}`);
+}
+
+// 合并总结长度预设（选择后会填入「合并总结提示词」；手动改过提示词即变成「自定义」）
+function buildMergePrompt(limit) {
+    return [
+        '你是剧情摘要整理助手。下面给出同一段聊天中、按楼层顺序排列的若干条摘要（带楼层号）。',
+        '请把它们合并成一份完整的「合并总结」：',
+        '1. 去掉重复与已经过时的细节，保留所有仍然重要的人物、事件、约定、状态、物品与因果关系；',
+        '2. 按时间顺序或主题组织，用第三人称客观写法，不要评价、不要续写；',
+        '3. 不要编造未出现的信息；保留具体的人名、地名、数字；',
+        `4. 使用与这些摘要相同的语言；篇幅控制在 ${limit} 字以内；`,
+        '5. 直接输出合并后的正文，不要标题、不要解释、不要逐条重复楼层号。',
+    ].join('\n');
+}
+
+const MERGE_STYLE_PRESETS = [
+    { id: 'm300', label: '300 字以内', limit: 300, text: buildMergePrompt(300) },
+    { id: 'm800', label: '800 字以内（默认）', limit: 800, text: buildMergePrompt(800) },
+    { id: 'm1500', label: '1500 字以内', limit: 1500, text: buildMergePrompt(1500) },
+];
+const DEFAULT_MERGE_PROMPT = MERGE_STYLE_PRESETS[1].text; // 默认 800 字
+
+function currentMergeStyle(s) {
+    const p = String(s?.merge_prompt || '').trim() || DEFAULT_MERGE_PROMPT;
+    for (const preset of MERGE_STYLE_PRESETS) {
+        if (preset.text.trim() === p) return preset.id;
+    }
+    return 'custom';
+}
+
+/** 选择合并总结长度预设：把预设文本填进「合并总结提示词」 */
+function applyMergeStyle(id) {
+    if (id === 'custom') return;
+    const preset = MERGE_STYLE_PRESETS.find(p => p.id === id);
+    if (!preset) return;
+    const s = settings();
+    s.merge_prompt = preset.text;
+    saveSettings();
+    const ta = modalRoot?.querySelector('#stfs_s_merge_prompt');
+    if (ta) ta.value = preset.text;
+    const sel = modalRoot?.querySelector('#stfs_s_merge_style');
+    if (sel) sel.value = preset.id;
+    toastr?.info?.(`已切换合并总结长度预设：${preset.label}`);
+}
+
+/* ---------- 正文时间锚点：自动注册「仅显示」隐藏正则（酒馆「正则」扩展） ---------- */
+const ANCHOR_REGEX_ID = 'lazy-gufa-anchor-hide';
+const ANCHOR_REGEX_NAME = '懒人古法总结 · 隐藏正文时间锚点标签（仅显示）';
+// 用户给的正则模式 + 额外吞掉标签后的空白/换行（避免隐藏后留下空行）
+const ANCHOR_HIDE_FIND_REGEX = '/<bbs_start\\b[^>\\r\\n]*>[^<\\r\\n]*<\\/bbs_start>[ \\t]*\\r?\\n?|<bbs_end\\b[^>\\r\\n]*>[^<\\r\\n]*<\\/bbs_end>[ \\t]*\\r?\\n?/gi';
+
+function makeAnchorRegexScript() {
+    return {
+        id: ANCHOR_REGEX_ID,
+        scriptName: ANCHOR_REGEX_NAME,
+        findRegex: ANCHOR_HIDE_FIND_REGEX,
+        replaceString: '',
+        trimStrings: [],
+        placement: [2],        // AI_OUTPUT
+        disabled: false,
+        markdownOnly: true,    // 只影响显示：不改发给模型的提示词，也不写回聊天记录
+        promptOnly: false,
+        runOnEdit: true,
+        substituteRegex: 0,
+        minDepth: null,
+        maxDepth: null,
+    };
+}
+
+/** 同步「隐藏正文时间锚点标签」的全局正则脚本（酒馆正则扩展：extensionSettings.regex 数组） */
+function syncAnchorRegexScript(rerender = false) {
+    try {
+        if (!ctx) return false;
+        const es = ctx.extensionSettings;
+        if (!es) return false;
+        const on = !!settings().anchor_regex_hide;
+        let list = Array.isArray(es.regex) ? es.regex : null;
+        let changed = false;
+        if (on) {
+            if (!list) { list = es.regex = []; changed = true; }
+            const found = list.find(x => x && (x.id === ANCHOR_REGEX_ID || x.scriptName === ANCHOR_REGEX_NAME));
+            if (!found) { list.push(makeAnchorRegexScript()); changed = true; }
+        } else if (list) {
+            const next = list.filter(x => !(x && (x.id === ANCHOR_REGEX_ID || x.scriptName === ANCHOR_REGEX_NAME)));
+            if (next.length !== list.length) { es.regex = next; changed = true; }
+        }
+        if (changed) {
+            try { ctx.saveSettingsDebounced?.(); } catch { /* noop */ }
+            if (rerender) rerenderMessagesForAnchorRegex();
+        }
+        return changed;
+    } catch (e) { warn('同步正文锚点隐藏正则失败', e); return false; }
+}
+
+/** 让已渲染的消息重新跑一遍正则（隐藏 / 重新显示时间标签） */
+function rerenderMessagesForAnchorRegex() {
+    try {
+        const chat = ctx?.chat || [];
+        let n = 0;
+        if (typeof ctx.updateMessageBlock !== 'function') return 0;
+        for (let i = 0; i < chat.length; i++) {
+            try {
+                const r = ctx.updateMessageBlock(i, chat[i], { rerenderMessage: true });
+                if (r && typeof r.catch === 'function') r.catch(() => {});
+                n++;
+            } catch { /* noop */ }
+        }
+        setTimeout(() => { try { updateAllUi(); } catch { /* noop */ } }, 80);
+        return n;
+    } catch { return 0; }
+}
 
 // 注入模板默认值：{from} 起始楼层 / {to} 结束楼层 / {count} 摘要条数
 const DEFAULT_INJECT_PREFIX = '【懒人古法总结｜第 {from}–{to} 楼原文已折叠，以下为按楼层保存的摘要】';
@@ -63,6 +217,25 @@ const MERGE_TIMELINE_REQUIREMENT = [
     '- 所给摘要里完全没有时间信息时，不要加【】，直接输出正文。',
 ].join('\n');
 
+// 「正文时间锚点」：开启后作为系统消息发给【正文生成】（不是摘要 API），要求 AI 在回复首尾输出时间标签
+const TIME_ANCHOR_KEY = 'st_floor_time_anchor';
+const DEFAULT_TIME_ANCHOR_PROMPT = [
+    '【时间锚点要求(系统强制)】',
+    '在你每次输出正文的最前面和最后面，各放一个时间标签，标明这段剧情的开始时刻与结束时刻：',
+    '',
+    '<bbs_start>时间</bbs_start>',
+    '（正文……）',
+    '<bbs_end>时间</bbs_end>',
+    '',
+    '规则：',
+    '- 时间要具体、可明确定位，风格与正文世界观一致：现代题材用数字日期时间（如 1988/9/29 21:30）；古风/奇幻题材用相应的纪年与时辰（如 庆历四年暮春·辰时三刻）。重点是「能定位到某一刻」，不强求阿拉伯数字。',
+    '- 禁止“稍后”“不久”“某天”“同一天”等无法定位到具体时刻的模糊说法。',
+    '- 以上一段的结束时间为基准，结合本段剧情合理推进（对话约几分钟、用餐约一小时、过夜跨到次日等）。',
+    '- 若这是故事开篇、此前没有任何已知时间，请你自行设定一个符合本世界观的具体起始时刻，之后以此为基准推进——这是为记忆系统建立时间锚点所必需的合理设定，不算编造；但绝不能用“某天”这类无法定位的占位词敷衍。',
+    '- 标签只各出现一次，分别紧贴正文最前与最后；标签内只有时间，不要写别的。',
+    '- 这两个标签是给记忆系统读取的锚点，请务必每次都输出。',
+].join('\n');
+
 /* ------------------------------------------------------------------ */
 /* 运行状态                                                            */
 /* ------------------------------------------------------------------ */
@@ -81,6 +254,35 @@ let batchApprovedAt = 0;          // 用户在发送确认框里同意「批量�
 const dirtyEntries = new Map();   // 面板里尚未保存的编辑：entryId -> text
 const selectedEntries = new Set();// 勾选待合并的条目 id
 let mergeRangeText = '';          // 合并栏「按楼层范围选」输入框的记忆值
+let chatSwitchTimer = 0;          // 切换聊天后的延迟重同步定时器
+let chatEpoch = 0;                // 聊天切换代数：每次切聊天 +1，让切换前遗留的延迟保存失效
+let summarySearch = '';           // 摘要搜索关键词
+let summaryFilter = 'all';        // 摘要筛选：all | stale | failed | manual | uninjected
+let undoSnapshot = null;          // 上一次可撤销操作的快照（内存级；切换聊天即清除）
+
+/**
+ * 重新调用 window.SillyTavern.getContext() 取最新上下文。
+ * 官方文档要求：chat / chatMetadata / characterId / groupId 等会随聊天切换而更换，不能长期缓存。
+ */
+function refreshCtx() {
+    try {
+        const c = window.SillyTavern?.getContext?.();
+        if (c) ctx = c;
+    } catch { /* noop */ }
+    return ctx;
+}
+
+/** 保存当前聊天的 chatMetadata（兼容：saveMetadataDebounced → saveMetadata） */
+function saveMeta() {
+    try {
+        if (!ctx) return;
+        if (typeof ctx.saveMetadataDebounced === 'function') { ctx.saveMetadataDebounced(); return; }
+        if (typeof ctx.saveMetadata === 'function') {
+            const r = ctx.saveMetadata();
+            if (r && typeof r.catch === 'function') r.catch(() => { /* noop */ });
+        }
+    } catch (e) { warn('保存聊天元数据失败', e); }
+}
 
 /* ------------------------------------------------------------------ */
 /* 设置                                                                */
@@ -99,18 +301,26 @@ function settings() {
         include_first: false,   // 保护第 0 楼（角色问候语）不折叠（默认否）
         auto_floor: true,       // 发送前自动总结上一楼 AI 回复
         timeline: true,         // 摘要附带时间线（剧情内时间标注 + 楼层发送时间）
-        api_mode: 'main',       // main | profile | custom
-        profile_id: '',         // 连接配置 ID
+        time_anchor: false,     // 正文时间锚点：给正文生成发系统消息，要求 AI 在回复首尾输出 <bbs_start>/<bbs_end> 时间标签（需 timeline 开启）
+        anchor_regex_hide: true, // 自动在酒馆「正则」里注册一条仅显示（markdownOnly）的全局脚本，隐藏正文里的 <bbs_start>/<bbs_end> 标签
+        api_mode: 'main',       // main | custom
         api_channel: 'openai',  // openai | claude | custom
         api_url: '',
         api_key: '',
         api_model: '',
+        api_profiles: [],       // 已保存的副 API 配置：[{id,name,channel,url,key,model}]
+        active_api_profile: '', // 当前选中的已保存配置 id
         max_tokens: 800,
         temperature: 0.6,
         api_timeout_sec: 180,   // 单次摘要 API 请求等待上限（秒）；超时直接算失败
         prompt: '',             // 每层摘要提示词，空 = 使用默认
         merge_prompt: '',       // 合并总结提示词，空 = 使用默认
         timeline_prompt: '',    // 时间线提示词（timeline 开启时追加），空 = 使用默认
+        time_anchor_prompt: '', // 正文时间锚点提示词（time_anchor 开启时作为系统消息发给正文 API），空 = 使用默认
+        maint_remind: true,     // 批量维护：摘要库存覆盖的 AI 消息数达到阈值时提醒合并
+        maint_threshold: 30,    // 合并提醒阈值（AI 消息数）
+        inject_warn: true,      // 注入体量预警：摘要注入 tokens 占上下文上限的比例超过阈值时提醒
+        inject_warn_pct: 50,    // 注入体量预警阈值（%）
         use_context: true,      // 摘要时读取当前上下文（已注入摘要 + 保留窗口内未隐藏楼层原文），默认开
         use_world_info: false,  // 摘要时读取世界书（getWorldInfoPrompt 扫描命中条目，附在摘要请求里）
         inject_prefix: DEFAULT_INJECT_PREFIX,  // 注入前缀，可用 {from} {to} {count}
@@ -143,6 +353,10 @@ function settings() {
     // 改名迁移：旧版默认注入模板里的旧名字 → 新名字（仅当仍是旧默认文本时）
     if (s.inject_prefix === '【古法摘要总结｜第 {from}–{to} 楼原文已折叠，以下为按楼层保存的摘要】') s.inject_prefix = DEFAULT_INJECT_PREFIX;
     if (s.inject_suffix === '【古法摘要总结结束】') s.inject_suffix = DEFAULT_INJECT_SUFFIX;
+    // 旧版「指定连接配置」模式已移除 → 回退到跟随主 API
+    if (s.api_mode !== 'main' && s.api_mode !== 'custom') s.api_mode = 'main';
+    if (!Array.isArray(s.api_profiles)) s.api_profiles = [];
+    if (typeof s.active_api_profile !== 'string') s.active_api_profile = '';
     return s;
 }
 
@@ -174,6 +388,7 @@ function floorLabel(e) {
 /* ------------------------------------------------------------------ */
 
 function store() {
+    refreshCtx(); // 切换聊天后 chatMetadata 的引用会变 → 每次读取前都重新取 context
     if (!ctx?.chatMetadata) return null;
     const md = ctx.chatMetadata;
     let st = md[PROMPT_KEY];
@@ -274,7 +489,7 @@ function validateEntries() {
         if (bad && !e.stale) { e.stale = true; changed = true; }
         else if (!bad && e.stale) { e.stale = false; changed = true; }
     }
-    if (changed) ctx.saveMetadataDebounced?.();
+    if (changed) saveMeta();
     return changed;
 }
 
@@ -513,13 +728,18 @@ function decorateFoldedFloors() {
 async function saveChatNow() {
     if (chatSaving) { scheduleChatSave(); return; }
     chatSaving = true;
-    try { await ctx.saveChat(); }
+    const epoch = chatEpoch;
+    try {
+        if (epoch !== chatEpoch) return; // 已经开始切换聊天：这次保存作废，别把旧数据写进新聊天
+        await ctx.saveChat();
+    }
     catch (e) { warn('保存聊天失败', e); }
     finally { chatSaving = false; }
 }
 function scheduleChatSave() {
     clearTimeout(chatSaveTimer);
-    chatSaveTimer = setTimeout(() => { void saveChatNow(); }, 800);
+    const epoch = chatEpoch;
+    chatSaveTimer = setTimeout(() => { if (epoch !== chatEpoch) return; void saveChatNow(); }, 800);
 }
 
 /* ------------------------------------------------------------------ */
@@ -599,6 +819,33 @@ function injectSummary() {
         !!s.scan,
         roles[s.role] ?? roles.system,
     );
+    injectTimeAnchor();
+}
+
+/** 「正文时间锚点」的系统消息文本：仅在 启用 + 时间线 + 正文时间锚点 都开启时返回（否则空字符串） */
+function buildTimeAnchorPrompt() {
+    const s = settings();
+    if (!s.enabled || !s.timeline || !s.time_anchor) return '';
+    return String(s.time_anchor_prompt || '').trim() || DEFAULT_TIME_ANCHOR_PROMPT;
+}
+
+/**
+ * 把「正文时间锚点」作为系统消息注入【正文生成】的上下文（独立 key，不影响摘要 API 请求）。
+ * 用 setExtensionPrompt：IN_CHAT + depth 0 + system 角色 → 紧贴本轮正文生成之前。
+ */
+function injectTimeAnchor() {
+    if (!ctx?.setExtensionPrompt) return;
+    try {
+        const roles = ROLE_NUM();
+        ctx.setExtensionPrompt(
+            TIME_ANCHOR_KEY,
+            buildTimeAnchorPrompt(),
+            POS_IN_CHAT(),
+            0,
+            false,
+            roles.system,
+        );
+    } catch (e) { warn('注入正文时间锚点失败', e); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -725,35 +972,6 @@ async function viaCustomBackend(messages) {
     return content;
 }
 
-/** 使用指定「连接配置」静默请求 */
-async function viaProfile(messages) {
-    const svc = ctx.ConnectionManagerRequestService;
-    if (!svc?.sendRequest) throw new Error('当前酒馆版本不支持连接配置调用（ConnectionManagerRequestService 不存在）');
-    const s = settings();
-    const id = String(s.profile_id || '').trim();
-    if (!id) throw new Error('请先填写要使用的连接配置 ID');
-    const ms = timeoutMs();
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ms);
-    try {
-        const r = await svc.sendRequest(
-            id,
-            [...messages],
-            Math.max(64, Number(s.max_tokens) || 800),
-            { stream: false, signal: ctrl.signal, extractData: true, includePreset: false, includeInstruct: false },
-            {},
-        );
-        const content = typeof r === 'string' ? r : String(r?.content ?? '');
-        if (!content.trim()) throw new Error('连接配置未返回文本内容');
-        return content.trim();
-    } catch (e) {
-        if (ctrl.signal.aborted) throw new Error(`连接配置响应超时（${Math.round(ms / 1000)} 秒）`);
-        throw e;
-    } finally {
-        clearTimeout(timer);
-    }
-}
-
 /** 跟随当前主 API（官方 quiet 通道 generateRaw） */
 async function viaMain(messages) {
     if (typeof ctx.generateRaw !== 'function') throw new Error('当前酒馆版本不支持 generateRaw');
@@ -773,7 +991,6 @@ async function callLLM(messages, kind = 'summary') {
     suppressInterceptor = true;
     try {
         const mode = settings().api_mode;
-        if (mode === 'profile') return await viaProfile(messages);
         if (mode === 'custom') return await viaCustomBackend(messages);
         return await viaMain(messages);
     } finally {
@@ -824,6 +1041,31 @@ function cleanForPrompt(text) {
     return String(text ?? '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim();
 }
 
+/**
+ * 正文时间锚点：从消息原文里解析 <bbs_start>…</bbs_start> / <bbs_end>…</bbs_end> 标签。
+ * 返回 { start, end }（有任一个就返回，缺的用另一个补）；没有锚点返回 null。
+ */
+function extractTimeAnchors(text) {
+    const src = String(text ?? '');
+    const sm = src.match(/<bbs_start>\s*([^<]{0,120}?)\s*<\/bbs_start>/i);
+    const em = src.match(/<bbs_end>\s*([^<]{0,120}?)\s*<\/bbs_end>/i);
+    const start = sm ? sm[1].trim() : '';
+    const end = em ? em[1].trim() : '';
+    if (!start && !end) return null;
+    return { start: start || end, end: end || start };
+}
+
+/** 去掉正文里的时间锚点标签（连标签内的时间文字一起），避免它们被抄进摘要 */
+function stripTimeAnchorTags(text) {
+    return String(text ?? '')
+        .replace(/<bbs_start>[\s\S]*?<\/bbs_start>/gi, '')
+        .replace(/<bbs_end>[\s\S]*?<\/bbs_end>/gi, '')
+        .replace(/<\/?bbs_(?:start|end)>/gi, '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
 /** 把一段楼层原文拼成可读转录（限长） */
 function buildTranscript(from, to) {
     const chat = ctx.chat || [];
@@ -832,7 +1074,7 @@ function buildTranscript(from, to) {
     let truncated = false;
     for (let i = from; i <= to && i < chat.length; i++) {
         const m = chat[i];
-        const text = cleanForPrompt(mesText(m));
+        const text = cleanForPrompt(stripTimeAnchorTags(mesText(m)));
         const line = `【第 ${i} 楼 · ${m?.is_user ? '用户' : 'AI'}${m?.name ? ' · ' + m.name : ''}】\n${text}`;
         if (total + line.length > MAX_TRANSCRIPT_CHARS) { truncated = true; break; }
         lines.push(line);
@@ -843,23 +1085,44 @@ function buildTranscript(from, to) {
     return text;
 }
 
-/** 单楼层摘要的 user 消息：说明 + （上一楼用户消息作参考）+ 本楼原文 */
+/** 单楼层摘要的 user 消息：说明 + （上一楼用户消息作参考）+ 本楼原文 + （时间锚点联动） */
 function buildFloorUserContent(floor) {
     const chat = ctx.chat || [];
     const parts = [];
+    const s = settings();
     parts.push(`角色（AI）：${ctx.name2 || '？？？'}\n用户：${ctx.name1 || 'User'}\n本次要总结的楼层：#${floor}（AI 回复）`);
     const prev = floor > 0 ? chat[floor - 1] : null;
     if (prev && prev.is_user) {
-        const ptxt = cleanForPrompt(mesText(prev)).slice(0, 600);
+        const ptxt = cleanForPrompt(stripTimeAnchorTags(mesText(prev))).slice(0, 600);
         if (ptxt) parts.push(`【上一层（#${floor - 1}，用户消息）· 仅作理解参考，不必写进摘要】\n${ptxt}`);
     }
-    parts.push(`【第 ${floor} 楼原文（需要总结的内容）】\n${cleanForPrompt(mesText(chat[floor]))}`);
+    // 正文时间锚点 → 摘要时间联动：本楼正文首尾的 <bbs_start>/<bbs_end> 标签时间，直接作为摘要的【剧情时间】
+    if (s.timeline) {
+        const anchor = extractTimeAnchors(mesText(chat[floor]));
+        if (anchor) {
+            const span = anchor.start === anchor.end ? anchor.start : `${anchor.start} - ${anchor.end}`;
+            parts.push(`【本楼时间锚点（来自正文首尾的 <bbs_start>/<bbs_end> 标签，比正文里的描述更准确）】\n时间：${span}\n写摘要开头的【剧情时间】时请直接采用这个时间（写成【${span}】），不要另行猜测。`);
+        }
+    }
+    parts.push(`【第 ${floor} 楼原文（需要总结的内容）】\n${cleanForPrompt(stripTimeAnchorTags(mesText(chat[floor])))}`);
     return parts.join('\n\n');
 }
 
 /** 区间重建（合并总结「重新生成」）的 user 消息 */
 function buildRangeUserContent(from, to) {
-    return `角色（AI）：${ctx.name2 || '？？？'}\n用户：${ctx.name1 || 'User'}\n本次需要整理第 ${from}–${to} 楼（共 ${to - from + 1} 个楼层）。\n\n【本段楼层原文】\n${buildTranscript(from, to)}`;
+    const chat = ctx.chat || [];
+    let content = `角色（AI）：${ctx.name2 || '？？？'}\n用户：${ctx.name1 || 'User'}\n本次需要整理第 ${from}–${to} 楼（共 ${to - from + 1} 个楼层）。\n\n【本段楼层原文】\n${buildTranscript(from, to)}`;
+    if (settings().timeline) {
+        const lines = [];
+        for (let i = from; i <= to && i < chat.length; i++) {
+            const a = extractTimeAnchors(mesText(chat[i]));
+            if (a) lines.push(`#${i}: ${a.start === a.end ? a.start : `${a.start} → ${a.end}`}`);
+        }
+        if (lines.length) {
+            content += `\n\n【本段各楼时间锚点（来自正文首尾的 <bbs_start>/<bbs_end> 标签，优先以此为准）】\n${lines.join('\n')}\n合并后的摘要开头请使用其中的最早时间到最晚时间作为【剧情时间】，不要另行猜测。`;
+        }
+    }
+    return content;
 }
 
 /** 合并总结的 user 消息：所选摘要按楼层顺序列出 */
@@ -907,7 +1170,7 @@ function buildContextBlock(excludeFrom, excludeTo) {
         if (i >= excludeFrom && i <= excludeTo) continue;
         const m = chat[i];
         if (!m || m.is_system) continue;
-        const text = cleanForPrompt(mesText(m));
+        const text = cleanForPrompt(stripTimeAnchorTags(mesText(m)));
         if (!text) continue;
         const line = `【第 ${i} 楼 · ${m.is_user ? '用户' : 'AI'}${m.name ? ' · ' + m.name : ''}】\n${text}`;
         if (total + line.length > MAX_TRANSCRIPT_CHARS) break;
@@ -926,17 +1189,19 @@ function markFloorFailure(floor, e) {
         if (!st) return;
         if (!st.failures || typeof st.failures !== 'object') st.failures = {};
         st.failures[floor] = { message: String(e?.message || e || '未知错误').slice(0, 300), at: Date.now() };
-        ctx.saveMetadataDebounced?.();
+        saveMeta();
         updateAllUi();
     } catch { /* noop */ }
 }
 
 /** 总结单层 AI 回复（失败会记录到 st.failures 并继续抛出；成功时清除该层失败标记） */
 async function summarizeFloor(floor, opts = {}) {
+    const mdRef = ctx?.chatMetadata;
     try {
         return await summarizeFloorInner(floor, opts);
     } catch (e) {
-        markFloorFailure(floor, e);
+        // 若失败原因是「请求期间切换了聊天」→ 不要把失败标记写到新聊天的元数据里
+        if (ctx?.chatMetadata === mdRef) markFloorFailure(floor, e);
         throw e;
     }
 }
@@ -997,7 +1262,7 @@ async function summarizeFloorInner(floor, { entry = null } = {}) {
     const raw = await callLLM(messages, 'floor');
     const text = cleanOutput(raw);
     if (!text) throw new Error('模型未返回有效内容');
-    if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
+    refreshCtx(); if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
 
     const st = store();
     if (!st) throw new Error('聊天元数据不可用');
@@ -1026,7 +1291,7 @@ async function summarizeFloorInner(floor, { entry = null } = {}) {
         };
         st.entries.push(target);
     }
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     return text;
@@ -1051,7 +1316,7 @@ async function summarizeRange(from, to, entry) {
     const raw = await callLLM(messages, 'range');
     const text = cleanOutput(raw);
     if (!text) throw new Error('模型未返回有效内容');
-    if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
+    refreshCtx(); if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
 
     entry.text = text;
     entry.from = from;
@@ -1063,7 +1328,7 @@ async function summarizeRange(from, to, entry) {
     entry.manual = false;
     const stR = store();
     if (stR?.failures) { for (let i = from; i <= to; i++) delete stR.failures[i]; }
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     return text;
@@ -1097,6 +1362,7 @@ function regenEntry(id) {
     if (!entry) return;
     const label = floorLabel(entry);
     void runBusy(`重新生成 ${label} 摘要…`, async () => {
+        pushUndo(`重新生成 ${label} 摘要`);
         if (entry.kind === 'merged' || entry.from !== entry.to) {
             await summarizeRange(entry.from, entry.to, entry);
         } else {
@@ -1154,6 +1420,7 @@ function mergeSelected() {
         `合并后覆盖范围：#${from}–#${to}，原条目会被合并结果取代。`
     );
     if (!ok) return;
+    pushUndo('合并摘要');
 
     void runBusy('正在合并所选摘要…', async () => {
         const mdRef = ctx.chatMetadata;
@@ -1165,7 +1432,7 @@ function mergeSelected() {
         const raw = await callLLM(messages, 'merge');
         const text = cleanOutput(raw);
         if (!text) throw new Error('模型未返回有效内容');
-        if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
+        refreshCtx(); if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
 
         const ids = new Set(chosen.map(e => e.id));
         st.entries = st.entries.filter(e => !ids.has(e.id));
@@ -1184,7 +1451,7 @@ function mergeSelected() {
         selectedEntries.clear();
         st.lastMerge = { from, to, at: Date.now() };
         mergeRangeText = '';
-        ctx.saveMetadataDebounced?.();
+        saveMeta();
         injectSummary();
         updateAllUi();
         toastr?.success?.(`已将 ${chosen.length} 条摘要合并为 #${from}–#${to} 的合并总结；下一次可从 #${to + 1} 楼开始（如 ${to + 1}-${to + 30}）`);
@@ -1268,6 +1535,7 @@ function deleteSelectedEntries() {
     if (!chosen.length) { toastr?.info?.('请先勾选要删除的摘要（可用「全选」或按楼层范围选）'); return; }
     const labelText = chosen.slice(0, 8).map(e => floorLabel(e)).join('、') + (chosen.length > 8 ? ' 等' : '');
     if (!window.confirm(`删除选中的 ${chosen.length} 条摘要（${labelText}）？\n对应楼层仍保持折叠；这些 AI 楼层会变为「未摘要」。`)) return;
+    pushUndo(`删除 ${chosen.length} 条摘要`);
     const ids = new Set(chosen.map(e => e.id));
     st.entries = st.entries.filter(e => !ids.has(e.id));
     for (const id of ids) dirtyEntries.delete(id);
@@ -1276,7 +1544,7 @@ function deleteSelectedEntries() {
         const lm = st.lastMerge;
         if (!st.entries.some(e => e.from <= lm.to && e.to >= lm.from)) delete st.lastMerge;
     }
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     toastr?.info?.(`已删除 ${chosen.length} 条摘要`);
@@ -1323,10 +1591,11 @@ function editEntryTime(id) {
     );
     if (input === null) return;
     const nt = String(input).trim();
+    pushUndo('修改剧情时间');
     e.text = applyStoryTime(e.text, nt);
     e.updatedAt = nowLabel();
     e.manual = true;
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     toastr?.success?.(nt ? '剧情时间已修改' : '已去掉这条摘要的剧情时间标注');
@@ -1379,6 +1648,7 @@ function doImportSummary() {
         '导入的文本将作为该范围的摘要保存，并参与注入。'
     );
     if (!ok) return;
+    pushUndo('导入旧总结');
 
     st.entries = (st.entries || []).filter(e => !(e && e.from <= to && e.to >= from));
     st.entries.push({
@@ -1396,7 +1666,7 @@ function doImportSummary() {
     if (st.failures && typeof st.failures === 'object') {
         for (let i = from; i <= to; i++) delete st.failures[i];
     }
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     if (textEl) textEl.value = '';
@@ -1409,6 +1679,7 @@ function saveEntryText(id, text) {
     const st = store();
     const e = st?.entries.find(x => x.id === id);
     if (!e) return;
+    pushUndo('保存摘要修改');
     e.text = String(text ?? '').trim();
     e.updatedAt = nowLabel();
     e.manual = true;
@@ -1416,7 +1687,7 @@ function saveEntryText(id, text) {
     e.hash = hashSpan(e.from, e.to);
     e.stale = false;
     dirtyEntries.delete(id);
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     toastr?.success?.(`${floorLabel(e)} 摘要已保存`);
@@ -1428,10 +1699,11 @@ function deleteEntry(id) {
     const e = st.entries.find(x => x.id === id);
     if (!e) return;
     if (!window.confirm(`删除 ${floorLabel(e)} 的摘要？\n对应楼层仍保持折叠；若该楼层已折叠，会变为「待摘要」。`)) return;
+    pushUndo(`删除 ${floorLabel(e)} 摘要`);
     st.entries = st.entries.filter(x => x.id !== id);
     dirtyEntries.delete(id);
     selectedEntries.delete(id);
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     toastr?.info?.('已删除该条摘要');
@@ -1451,12 +1723,13 @@ function clearAllEntries() {
     const st = store();
     if (!st || !st.entries.length) { toastr?.info?.('当前没有摘要可清除'); return; }
     if (!window.confirm('清除本聊天的全部摘要条目？\n（折叠状态保留，已折叠的 AI 楼层会变为「待摘要」）')) return;
+    pushUndo('清除全部摘要');
     st.entries = [];
     delete st.lastMerge;
     mergeRangeText = '';
     dirtyEntries.clear();
     selectedEntries.clear();
-    ctx.saveMetadataDebounced?.();
+    saveMeta();
     injectSummary();
     updateAllUi();
     toastr?.info?.('已清除全部摘要');
@@ -1466,6 +1739,7 @@ async function rebuildAll() {
     if (busy) { toastr?.warning?.('摘要正在生成中，请稍候'); return; }
     if (!settings().enabled) { toastr?.warning?.('扩展当前处于停用状态'); return; }
     if (!window.confirm('按现有摘要条目重新生成全部摘要？\n（每条按自己的楼层区间重新生成；未覆盖的已折叠 AI 楼层也会一并生成）')) return;
+    pushUndo('重建全部摘要');
     void runBusy('正在重建全部摘要…', async () => {
         let done = 0;
         for (const e of sortedEntries()) {
@@ -1512,6 +1786,7 @@ function findLastAiFloor() {
  * 返回 true 表示已拦截（需要阻止事件继续传播）。
  */
 function attemptSend() {
+    refreshCtx();
     if (!ctx || !settings().enabled) return false;
     if (busy) {
         toastr?.warning?.(busyLabel
@@ -1641,6 +1916,7 @@ async function runPreSendSummaries() {
 
 globalThis.stFloorSummaryInterceptor = async (chat, contextSize, abort, type) => {
     try {
+        refreshCtx(); // 拦截器可能在上一次 await / 切换聊天之后被调用 → 取最新 context
         if (!ctx || !settings().enabled) return;
         if (!isRealGeneration(type)) return;      // 摘要自身的 quiet 请求不参与，防递归
         if (suppressInterceptor) return;          // 摘要 API 调用触发的生成不再进入本逻辑
@@ -1674,6 +1950,7 @@ function onNewAiMessage() {
     clearTimeout(newMsgTimer);
     newMsgTimer = setTimeout(async () => {
         try {
+            refreshCtx();
             if (!ctx || !settings().enabled) return;
             await syncHidden({ commit: true });
             validateEntries();
@@ -1688,6 +1965,7 @@ function onChatStructureChanged() {
     clearTimeout(structTimer);
     structTimer = setTimeout(async () => {
         try {
+            refreshCtx();
             await syncHidden({ commit: false });
             scheduleChatSave();
             validateEntries();
@@ -1717,17 +1995,43 @@ function registerEvents() {
     on(eventTypes.MESSAGE_SWIPE_DELETED ?? 'message_swipe_deleted', onChatStructureChanged);
 
     on(eventTypes.CHAT_CHANGED ?? 'chat_id_changed', () => {
+        // 切换聊天：chat / chatMetadata / characterId 等都会换成新的 → 必须重新 getContext() 才能读到新聊天的摘要库存
+        chatEpoch++;                         // 让切换前排队的延迟保存全部作废
+        clearTimeout(chatSaveTimer);
+        refreshCtx();
         dirtyEntries.clear();
         selectedEntries.clear();
         batchApprovedAt = 0;
+        mergeRangeText = '';
+        summarySearch = '';
+        summaryFilter = 'all';
+        undoSnapshot = null;
+        lastInjected = null;                 // 「上一次注入」是当前聊天的快照，切走就清掉
+        injectTokenCache = { text: null, tokens: null };
+        clearTimeout(newMsgTimer);
+        clearTimeout(structTimer);
         injectSummary();
         updateAllUi();
-        void syncHidden({ commit: true })
-            .then(() => { validateEntries(); injectSummary(); updateAllUi(); });
+        // 等酒馆把新聊天完全装载好后再同步折叠 / 校验（并再次 refreshCtx，防时序问题）
+        clearTimeout(chatSwitchTimer);
+        chatSwitchTimer = setTimeout(async () => {
+            try {
+                refreshCtx();
+                if (!ctx || !settings().enabled) { updateAllUi(); return; }
+                dirtyEntries.clear();
+                selectedEntries.clear();
+                await syncHidden({ commit: true });
+                validateEntries();
+                injectSummary();
+                updateAllUi();
+            } catch (e) { warn('切换聊天后刷新失败', e); }
+        }, 300);
     });
 
     on(eventTypes.APP_READY ?? 'app_ready', () => {
+        refreshCtx();
         ensureUiMounted();
+        try { syncAnchorRegexScript(false); } catch { /* noop */ }
         injectSummary();
         void syncHidden({ commit: true })
             .then(() => { validateEntries(); injectSummary(); updateAllUi(); });
@@ -1908,7 +2212,7 @@ const MODAL_HTML = `
 <div class="stfs-dialog" role="dialog" aria-modal="true" aria-label="懒人古法总结">
     <div class="stfs-header">
         <div class="stfs-title"><i class="fa-solid fa-scroll"></i><span>懒人古法总结</span></div>
-        <span class="stfs-version">v1.4.1</span>
+        <span class="stfs-version">v1.9.0</span>
         <span class="stfs-spacer"></span>
         <button class="stfs-power-btn" type="button" id="stfs_power_btn" data-stfs="toggle-enabled" title="点击暂停 / 恢复整个插件"><i class="fa-solid fa-pause"></i><span>运行中 · 暂停</span></button>
         <button class="stfs-icon-btn" type="button" data-stfs="close" title="关闭（Esc）"><i class="fa-solid fa-xmark"></i></button>
@@ -1923,6 +2227,9 @@ const MODAL_HTML = `
         <div class="stfs-toolbar">
             <button class="stfs-btn" type="button" data-stfs="resync"><i class="fa-solid fa-arrows-rotate"></i> 重新同步折叠</button>
             <button class="stfs-btn" type="button" data-stfs="import-toggle"><i class="fa-solid fa-file-import"></i> 导入旧总结</button>
+            <button class="stfs-btn" type="button" data-stfs="export-json" title="把当前聊天的摘要库存导出为 JSON 文件（备份 / 迁移用）"><i class="fa-solid fa-download"></i> 导出库存</button>
+            <button class="stfs-btn" type="button" data-stfs="import-file" title="从 JSON 文件导入摘要库存（可替换或合并）"><i class="fa-solid fa-upload"></i> 导入库存</button>
+            <input type="file" id="stfs_import_file" accept=".json,application/json" hidden />
             <span class="stfs-busy" id="stfs_busy"></span>
         </div>
         <div id="stfs_import_box" class="stfs-import-box" hidden>
@@ -1942,6 +2249,13 @@ const MODAL_HTML = `
             <p class="stfs-help">导入后会生成一条覆盖该楼层范围（如 0–50 楼）的摘要条目；范围内已有的旧摘要条目会被替换。文本可稍后在卡片里直接编辑。</p>
         </div>
         <div id="stfs_mergebar" class="stfs-mergebar"></div>
+        <div class="stfs-filterbar">
+            <div class="stfs-search-wrap">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input id="stfs_search" type="search" placeholder="搜索摘要内容 / 楼号（如 #12）" autocomplete="off" />
+            </div>
+            <div class="stfs-filter-chips" id="stfs_filter_chips"></div>
+        </div>
         <div id="stfs_cards"></div>
     </div>
 
@@ -1970,14 +2284,22 @@ const MODAL_HTML = `
                     <option value="assistant">Assistant</option>
                 </select>
             </div>
+            <div class="stfs-field">
+                <label for="stfs_s_inject_warn_pct">注入体量预警阈值（%）</label>
+                <input id="stfs_s_inject_warn_pct" type="number" min="1" max="100" step="1" />
+                <p class="stfs-help">摘要注入 tokens 超过上下文上限的这个百分比时，在摘要库存页提醒（默认 50%）。</p>
+            </div>
         </div>
         <div class="stfs-checks">
             <label class="stfs-check"><input id="stfs_s_first" type="checkbox" /> <span>保护第 0 楼（问候语不折叠）</span></label>
             <label class="stfs-check"><input id="stfs_s_auto_floor" type="checkbox" /> <span>发送前自动总结上一楼 AI 回复</span></label>
             <label class="stfs-check"><input id="stfs_s_timeline" type="checkbox" /> <span>摘要附带时间线（剧情内时间写在摘要开头）</span></label>
+            <label class="stfs-check" id="stfs_time_anchor_wrap" title="给正文生成发一条系统消息：要求 AI 在每次回复正首尾输出 bbs_start / bbs_end 时间标签"><input id="stfs_s_time_anchor" type="checkbox" /> <span>正文时间锚点（给正文 API 发系统消息：回复首尾加 &lt;bbs_start&gt;/&lt;bbs_end&gt; 时间标签）</span></label>
+            <label class="stfs-check" id="stfs_anchor_regex_wrap" title="在酒馆「正则」里注册一条全局脚本（仅显示，markdownOnly）：把正文里的 <bbs_start>/<bbs_end> 时间标签藏起来"><input id="stfs_s_anchor_regex_hide" type="checkbox" /> <span>用正则隐藏正文里的时间锚点标签（自动注册到酒馆「正则」；仅显示、不改提示词）</span></label>
             <label class="stfs-check"><input id="stfs_s_use_context" type="checkbox" /> <span>摘要时读取当前上下文（已注入摘要 + 保留窗口）</span></label>
             <label class="stfs-check"><input id="stfs_s_use_world_info" type="checkbox" /> <span>摘要时读取世界书（World Info）</span></label>
             <label class="stfs-check"><input id="stfs_s_scan" type="checkbox" /> <span>摘要参与世界书扫描</span></label>
+            <label class="stfs-check"><input id="stfs_s_inject_warn" type="checkbox" /> <span>注入体量预警（摘要注入占上下文比例超过阈值时提醒）</span></label>
         </div>
         <p class="stfs-help">开启「发送前自动总结上一楼」后：发送时你的消息照常发出，插件先补完所需摘要再把消息交给 AI（补摘失败会放行并标注 ⚠，下次发送自动重试）。开启「时间线」后：摘要从剧情内时间起头（形如【2086/8/30 07:40 - 18:15】内容……）；关闭则摘要不含时间线。</p>
         <p class="stfs-help">「摘要时读取当前上下文」：关闭时每层摘要只读本楼原文（+ 上一层用户消息作参考）；开启后在摘要提示词里附上「目标楼层之前的摘要 + 截至目标楼层为止的可见楼层原文」（只从要摘要的楼层往前读，<b>不读后面的楼层</b>）。被折叠隐藏的楼层不读取，也不包含角色卡等内容（世界书见下面的「摘要时读取世界书」开关）；所有副 API 模式都一样。会多一些 token 消耗。</p>
@@ -2013,7 +2335,6 @@ const MODAL_HTML = `
                 <label for="stfs_s_mode">调用方式</label>
                 <select id="stfs_s_mode">
                     <option value="main">跟随主 API（当前聊天连接）</option>
-                    <option value="profile">指定连接配置</option>
                     <option value="custom">自定义副 API（独立地址 + 密钥）</option>
                 </select>
             </div>
@@ -2032,16 +2353,18 @@ const MODAL_HTML = `
             </div>
         </div>
 
-        <div class="stfs-sub" data-stfs-mode="profile" hidden>
-            <div class="stfs-field">
-                <label for="stfs_s_profile">连接配置 ID</label>
-                <input id="stfs_s_profile" type="text" list="stfs_profile_list" autocomplete="off" placeholder="在 用户设置 → 连接配置 中查看" />
-                <datalist id="stfs_profile_list"></datalist>
-                <p class="stfs-help">使用指定的连接配置（Connection Profile）生成摘要，不会改动当前聊天连接。</p>
-            </div>
-        </div>
-
         <div class="stfs-sub" data-stfs-mode="custom" hidden>
+            <div class="stfs-field">
+                <label for="stfs_s_saved_profile">已保存的副 API 配置 <span class="stfs-muted">（可命名保存多套，随时切换）</span></label>
+                <div class="stfs-inline">
+                    <select id="stfs_s_saved_profile">
+                        <option value="">— 选择已保存的配置 —</option>
+                    </select>
+                    <button class="stfs-btn" type="button" data-stfs="save-api-profile" title="把当前填写的接口类型 / 地址 / 密钥 / 模型保存为一份命名配置"><i class="fa-solid fa-floppy-disk"></i> 保存配置</button>
+                    <button class="stfs-btn danger" type="button" data-stfs="del-api-profile" title="删除当前选中的已保存配置"><i class="fa-solid fa-trash-can"></i></button>
+                </div>
+                <p class="stfs-help">填好接口地址 / 密钥 / 模型后点「保存配置」并起个名字；之后在上面的下拉里选中就能一键切回来，不用再次输入。选中后再改字段 → 再点「保存配置」可更新这份配置。</p>
+            </div>
             <div class="stfs-grid">
                 <div class="stfs-field">
                     <label for="stfs_s_channel">接口类型</label>
@@ -2063,8 +2386,9 @@ const MODAL_HTML = `
                     <label for="stfs_s_model">模型</label>
                     <div class="stfs-inline">
                         <input id="stfs_s_model" type="text" list="stfs_models" autocomplete="off" placeholder="例如 gemini-2.5-flash / claude-haiku …" />
-                        <button id="stfs_s_load_models" class="stfs-btn" type="button" title="从接口拉取可用模型"><i class="fa-solid fa-cloud-arrow-down"></i></button>
+                        <button id="stfs_s_load_models" class="stfs-btn" type="button" title="从接口拉取可用模型"><i class="fa-solid fa-cloud-arrow-down"></i> 拉取模型</button>
                     </div>
+                    <select id="stfs_s_model_pick" class="stfs-model-pick" hidden title="从拉取到的模型列表里选择"></select>
                     <datalist id="stfs_models"></datalist>
                 </div>
             </div>
@@ -2074,6 +2398,16 @@ const MODAL_HTML = `
         <details class="stfs-acc">
             <summary>每层摘要提示词 <span class="stfs-muted">（可编辑，留空使用默认）</span></summary>
             <div class="stfs-acc-body">
+                <div class="stfs-field">
+                    <label for="stfs_s_style">摘要风格 / 长度预设</label>
+                    <select id="stfs_s_style">
+                        <option value="minimal">极简（50 字内）</option>
+                        <option value="standard">标准（约 150 字，默认）</option>
+                        <option value="detailed">详细（200–300 字）</option>
+                        <option value="custom">自定义（手动编辑提示词）</option>
+                    </select>
+                    <p class="stfs-help">选择预设会替换「每层摘要提示词」的内容；手动改过提示词后会自动变成「自定义」。</p>
+                </div>
                 <textarea id="stfs_s_prompt" class="stfs-prompt" rows="8" spellcheck="false"></textarea>
                 <div class="stfs-toolbar">
                     <button id="stfs_s_reset_prompt" class="stfs-btn" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认提示词</button>
@@ -2095,8 +2429,30 @@ const MODAL_HTML = `
 
         <hr class="stfs-hr" />
         <details class="stfs-acc">
+            <summary>正文时间锚点提示词 <span class="stfs-muted">（开启「摘要附带时间线」后才会出现「正文时间锚点」开关；开启后作为系统消息发给正文 API，不是摘要 API）</span></summary>
+            <div class="stfs-acc-body">
+                <textarea id="stfs_s_time_anchor_prompt" class="stfs-prompt" rows="12" spellcheck="false"></textarea>
+                <div class="stfs-toolbar">
+                    <button id="stfs_s_reset_time_anchor_prompt" class="stfs-btn" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认正文时间锚点提示词</button>
+                </div>
+                <p class="stfs-help">默认要求：AI 每次输出正文时在最前 / 最后各放一个 &lt;bbs_start&gt;时间&lt;/bbs_start&gt; / &lt;bbs_end&gt;时间&lt;/bbs_end&gt; 时间标签（给记忆系统读取的时间锚点）。该消息只注入正文生成（setExtensionPrompt，独立 key，system 角色，深度 0），不会发给摘要 API。</p>
+            </div>
+        </details>
+
+        <hr class="stfs-hr" />
+        <details class="stfs-acc">
             <summary>合并总结提示词 <span class="stfs-muted">（合并所选摘要时使用，可编辑，留空使用默认）</span></summary>
             <div class="stfs-acc-body">
+                <div class="stfs-field">
+                    <label for="stfs_s_merge_style">合并总结长度预设</label>
+                    <select id="stfs_s_merge_style">
+                        <option value="m300">300 字以内</option>
+                        <option value="m800">800 字以内（默认）</option>
+                        <option value="m1500">1500 字以内</option>
+                        <option value="custom">自定义（手动编辑提示词）</option>
+                    </select>
+                    <p class="stfs-help">选择预设会替换「合并总结提示词」里的字数要求；手动改过提示词后会自动变成「自定义」。</p>
+                </div>
                 <textarea id="stfs_s_merge_prompt" class="stfs-prompt" rows="6" spellcheck="false"></textarea>
                 <div class="stfs-toolbar">
                     <button id="stfs_s_reset_merge_prompt" class="stfs-btn" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认合并提示词</button>
@@ -2131,11 +2487,20 @@ const MODAL_HTML = `
             <button class="stfs-btn" type="button" data-stfs="resync2"><i class="fa-solid fa-repeat"></i> 重新同步折叠</button>
         </div>
         <p class="stfs-help">「重建全部摘要」按每条摘要自己的楼层区间重新生成；「清除全部摘要」只删除摘要文本，折叠状态保留，已折叠的 AI 楼层会变为「待摘要」。</p>
+        <div class="stfs-grid">
+            <div class="stfs-field">
+                <label for="stfs_s_maint_threshold">合并提醒阈值（AI 消息数）</label>
+                <input id="stfs_s_maint_threshold" type="number" min="5" max="999" step="1" />
+                <p class="stfs-help">摘要库存覆盖的 AI 消息数达到这个数时，在摘要库存页提示合并较早的摘要（默认 30）。</p>
+            </div>
+        </div>
+        <div class="stfs-checks">
+            <label class="stfs-check"><input id="stfs_s_maint_remind" type="checkbox" /> <span>开启「建议合并」提醒</span></label>
+        </div>
 
         <hr class="stfs-hr" />
         <div class="stfs-section-title">临时显示被隐藏的楼层 <span class="stfs-muted">（调整旧对话用，不常用）</span></div>
         <div id="stfs_reveal_info" class="stfs-help"></div>
-        <div id="stfs_reveal_chips" class="stfs-reveal-chips"></div>
         <div class="stfs-reveal-row">
             <label for="stfs_reveal_range">楼层 / 范围</label>
             <input id="stfs_reveal_range" type="text" placeholder="例如 3,5,10-20（也支持 0-50、#2、1~4）" autocomplete="off" />
@@ -2145,7 +2510,7 @@ const MODAL_HTML = `
             <button class="stfs-btn" type="button" data-stfs="reveal-all"><i class="fa-solid fa-eye"></i> 一键全显示</button>
             <button class="stfs-btn" type="button" data-stfs="reveal-restore"><i class="fa-solid fa-eye-slash"></i> 恢复折叠逻辑</button>
         </div>
-        <p class="stfs-help">把由本插件折叠（隐藏）的楼层恢复为可见，方便翻看 / 调整旧对话。可点上面的楼号、输入范围，或「一键全显示」。<b>继续聊天（发送 / 生成）时会自动恢复插件折叠逻辑</b>；也可随时点「恢复折叠逻辑」。不会动你自己手动隐藏的楼层。</p>
+        <p class="stfs-help">把由本插件折叠（隐藏）的楼层恢复为可见，方便翻看 / 调整旧对话。在下面输入楼层 / 范围（如 0-50、3,5,10-20），点「显示这些楼层」，或直接「一键全显示」。<b>继续聊天（发送 / 生成）时会自动恢复插件折叠逻辑</b>；也可随时点「恢复折叠逻辑」。不会动你自己手动隐藏的楼层。</p>
     </div>
 
     <div class="stfs-footer">
@@ -2178,6 +2543,7 @@ function ensureModal() {
 }
 
 function openModal(tab = 'cards', opts = {}) {
+    refreshCtx();
     if (!ctx) return;
     ensureModal();
     modalRoot.hidden = false;
@@ -2250,15 +2616,330 @@ function renderMergeBar() {
         ${hint ? `<div class="stfs-merge-last"><i class="fa-solid fa-circle-check"></i> ${esc(hint)}</div>` : ''}`;
 }
 
+/* ------------------------------------------------------------------ */
+/* 撤销 / 导出 / 导入 / 摘要维护                                          */
+/* ------------------------------------------------------------------ */
+
+/** 记录一份可撤销的快照（在破坏性操作之前调用）。只在当前聊天有效。 */
+function pushUndo(label) {
+    try {
+        const st = store();
+        if (!st) return;
+        undoSnapshot = {
+            md: ctx.chatMetadata,
+            label: String(label || '操作'),
+            at: Date.now(),
+            entries: JSON.parse(JSON.stringify(st.entries || [])),
+            failures: JSON.parse(JSON.stringify(st.failures || {})),
+            lastMerge: st.lastMerge ? JSON.parse(JSON.stringify(st.lastMerge)) : null,
+        };
+    } catch (e) { warn('创建撤销快照失败', e); }
+}
+
+/** 撤销上一次可撤销操作（删除 / 清除 / 合并 / 重建 / 导入 / 保存修改 等） */
+function undoLastAction() {
+    try {
+        if (!undoSnapshot) { toastr?.info?.('没有可撤销的操作'); return; }
+        refreshCtx();
+        if (undoSnapshot.md !== ctx.chatMetadata) {
+            undoSnapshot = null;
+            toastr?.warning?.('撤销只对当前聊天最近一次操作有效（已切换聊天）');
+            updateAllUi();
+            return;
+        }
+        const st = store();
+        if (!st) return;
+        st.entries = undoSnapshot.entries;
+        st.failures = undoSnapshot.failures;
+        if (undoSnapshot.lastMerge) st.lastMerge = undoSnapshot.lastMerge; else delete st.lastMerge;
+        undoSnapshot = null;
+        dirtyEntries.clear();
+        selectedEntries.clear();
+        saveMeta();
+        injectSummary();
+        updateAllUi();
+        toastr?.success?.('已撤销上一次操作');
+    } catch (e) { toastr?.error?.(String(e?.message || e), '撤销失败'); }
+}
+
+/** 导出用的数据对象（当前聊天的摘要库存） */
+function buildExportPayload() {
+    const st = store();
+    return {
+        format: 'lazy-gufa-summary-export',
+        formatVersion: 1,
+        exportedAt: new Date().toISOString(),
+        chatId: ctx?.chatId || ctx?.getCurrentChatId?.() || '',
+        count: st?.entries?.length || 0,
+        entries: JSON.parse(JSON.stringify(st?.entries || [])),
+        lastMerge: st?.lastMerge ? JSON.parse(JSON.stringify(st.lastMerge)) : null,
+    };
+}
+
+function downloadTextFile(filename, text, mime = 'application/json') {
+    const blob = new Blob([text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* noop */ } }, 1500);
+}
+
+/** 导出当前聊天的摘要库存为 JSON 文件 */
+function exportInventory() {
+    try {
+        const payload = buildExportPayload();
+        if (!payload.entries.length) { toastr?.info?.('当前聊天没有可导出的摘要'); return; }
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        downloadTextFile(`懒人古法总结_摘要库存_${stamp}.json`, JSON.stringify(payload, null, 2));
+        toastr?.success?.(`已导出 ${payload.entries.length} 条摘要`);
+    } catch (e) { toastr?.error?.(String(e?.message || e), '导出失败'); }
+}
+
+/** 把导入文件的 JSON 解析 / 清洗为可用的摘要条目 */
+function normalizeImportedEntries(raw) {
+    const arr = Array.isArray(raw) ? raw : (Array.isArray(raw?.entries) ? raw.entries : null);
+    if (!arr) throw new Error('不是有效的摘要导出文件（缺少 entries 数组）');
+    const chatLen = ctx?.chat?.length || 0;
+    const entries = [];
+    let skipped = 0;
+    for (const x of arr) {
+        if (!x || typeof x !== 'object') { skipped++; continue; }
+        const from = Number(x.from), to = Number(x.to);
+        const text = String(x.text ?? '').trim();
+        if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || !text) { skipped++; continue; }
+        const inChat = to < chatLen;
+        entries.push({
+            id: genId(),
+            from, to,
+            kind: from === to ? 'floor' : 'merged',
+            text,
+            updatedAt: nowLabel(),
+            hash: inChat ? hashSpan(from, to) : '',
+            stale: !inChat,       // 超出当前聊天的条目导入后标过期
+            manual: !!x.manual,
+            imported: true,
+        });
+    }
+    return { entries, skipped };
+}
+
+/** 导入摘要库存 JSON 文本：先确认，再选「替换」或「合并」 */
+function importInventoryText(text) {
+    let raw;
+    try { raw = JSON.parse(text); } catch { toastr?.warning?.('不是有效的 JSON 文件'); return false; }
+    let res;
+    try { res = normalizeImportedEntries(raw); } catch (e) { toastr?.warning?.(String(e.message)); return false; }
+    if (!res.entries.length) { toastr?.warning?.('没有可导入的摘要条目（格式不正确或内容为空）'); return false; }
+    const st = store();
+    if (!st) return false;
+    if (!window.confirm(`读取到 ${res.entries.length} 条摘要${res.skipped ? `（另有 ${res.skipped} 条无效已跳过）` : ''}。\n\n点「确定」继续导入；点「取消」放弃。`)) return false;
+    const replace = window.confirm(
+        '导入方式：\n' +
+        `点「确定」= 替换当前聊天的全部摘要（当前 ${st.entries?.length || 0} 条）\n` +
+        '点「取消」= 合并到当前库存（与导入范围重叠的旧条目会被替换）'
+    );
+    pushUndo(replace ? '导入（替换库存）' : '导入（合并）');
+    if (replace) {
+        st.entries = res.entries;
+        st.failures = {};
+        delete st.lastMerge;
+        selectedEntries.clear();
+        dirtyEntries.clear();
+    } else {
+        for (const ne of res.entries) {
+            st.entries = st.entries.filter(x => !(x && x.from <= ne.to && x.to >= ne.from));
+            st.entries.push(ne);
+            if (st.failures && typeof st.failures === 'object') for (let i = ne.from; i <= ne.to; i++) delete st.failures[i];
+        }
+    }
+    saveMeta();
+    injectSummary();
+    updateAllUi();
+    toastr?.success?.(`已导入 ${res.entries.length} 条摘要（${replace ? '替换' : '合并'}）`);
+    return true;
+}
+
+/** 文件输入框选完 JSON 后读取文本并导入 */
+function handleImportFileInput(el) {
+    const file = el?.files?.[0];
+    if (!file) return;
+    try {
+        const reader = new FileReader();
+        reader.onload = () => { try { importInventoryText(String(reader.result || '')); } catch (e) { toastr?.error?.(String(e?.message || e), '导入失败'); } };
+        reader.onerror = () => toastr?.error?.('读取文件失败');
+        reader.readAsText(file);
+    } catch (e) { toastr?.error?.(String(e?.message || e), '导入失败'); }
+    finally { try { el.value = ''; } catch { /* noop */ } }
+}
+
+/** 「导入库存」按钮：触发隐藏的 file input */
+function triggerImportFile() {
+    const inp = modalRoot?.querySelector('#stfs_import_file');
+    if (inp) { try { inp.click(); } catch { /* noop */ } }
+    else toastr?.warning?.('找不到导入文件输入框');
+}
+
+/* ---------- 摘要搜索 / 筛选 ---------- */
+
+const SUMMARY_FILTERS = [
+    { id: 'all', label: '全部' },
+    { id: 'stale', label: '已过期' },
+    { id: 'failed', label: '摘要失败' },
+    { id: 'manual', label: '手动编辑' },
+    { id: 'uninjected', label: '未参与注入' },
+];
+
+function entryHasFailure(e, failures) {
+    if (!failures) return false;
+    for (const k of Object.keys(failures)) {
+        const f = Number(k);
+        if (Number.isFinite(f) && e.from <= f && f <= e.to) return true;
+    }
+    return false;
+}
+
+/** 摘要条目是否通过当前的搜索词 + 筛选条件 */
+function summaryEntryVisible(e, fold, failures) {
+    const q = String(summarySearch || '').trim().toLowerCase();
+    if (q) {
+        const hay = `${floorLabel(e)} ${e.text || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+    }
+    switch (summaryFilter) {
+        case 'stale': return !!e.stale;
+        case 'failed': return entryHasFailure(e, failures || {});
+        case 'manual': return !!e.manual || !!e.imported;
+        case 'uninjected': return !(fold && e.from <= fold.to && e.to >= fold.from);
+        default: return true;
+    }
+}
+
+/** 刷新筛选 chip 的计数 / 选中态与搜索框内容（不负责条目列表） */
+function refreshFilterUi() {
+    if (!modalRoot) return;
+    const box = modalRoot.querySelector('#stfs_filter_chips');
+    const inp = modalRoot.querySelector('#stfs_search');
+    if (inp && document.activeElement !== inp) inp.value = summarySearch;
+    if (!box) return;
+    const st = store();
+    const fold = foldRange();
+    const all = sortedEntries();
+    const failures = st?.failures || {};
+    const counts = { all: all.length, stale: 0, failed: 0, manual: 0, uninjected: 0 };
+    for (const e of all) {
+        if (e.stale) counts.stale++;
+        if (entryHasFailure(e, failures)) counts.failed++;
+        if (e.manual || e.imported) counts.manual++;
+        if (!(fold && e.from <= fold.to && e.to >= fold.from)) counts.uninjected++;
+    }
+    box.innerHTML = SUMMARY_FILTERS.map(f =>
+        `<button type="button" class="stfs-filter-chip${summaryFilter === f.id ? ' active' : ''}" data-stfs-filter="${f.id}">${esc(f.label)}${counts[f.id] ? ` · ${counts[f.id]}` : ''}</button>`
+    ).join('');
+}
+
+/* ---------- 批量维护 / 注入体量预警 ---------- */
+
+/** 摘要库存覆盖的 AI 消息（楼层）数量 */
+function coveredAiCount() {
+    const chat = ctx?.chat || [];
+    const entries = sortedEntries();
+    let n = 0;
+    for (let i = 0; i < chat.length; i++) {
+        const m = chat[i];
+        if (!m || m.is_user === true) continue;
+        if (entries.some(e => e.from <= i && i <= e.to)) n++;
+    }
+    return n;
+}
+
+/** 当前上下文可用的上限 tokens（拿不到返回 0） */
+function getContextLimitTokens() {
+    const c = ctx || {};
+    const v = Number(c.maxContext);
+    if (v > 0) return v;
+    const v2 = Number(c.power_user?.max_context) || Number(c.powerUser?.max_context) || Number(c.max_context);
+    return v2 > 0 ? v2 : 0;
+}
+
+/** 注入体量预警：返回 { tokens, maxCtx, pct, threshold } 或 null（关闭 / 拿不到上限 / 未超阈值） */
+function injectionUsageWarning() {
+    try {
+        const s = settings();
+        if (!s.inject_warn) return null;
+        const maxCtx = getContextLimitTokens();
+        if (!(maxCtx > 0)) return null;
+        const tk = injectionTokenDisplay();
+        const th = Math.max(1, Math.min(100, Number(s.inject_warn_pct) || 50));
+        const pct = tk.tokens / maxCtx * 100;
+        if (pct <= th) return null;
+        return { tokens: tk.tokens, maxCtx, pct, threshold: th };
+    } catch { return null; }
+}
+
+/** 批量重新生成所有「已过期」的摘要条目 */
+function regenStaleEntries() {
+    if (busy) { toastr?.warning?.('摘要正在生成中，请稍候'); return; }
+    const staleList = sortedEntries().filter(e => e.stale);
+    if (!staleList.length) { toastr?.info?.('没有已过期的摘要'); return; }
+    if (!window.confirm(`重新生成全部 ${staleList.length} 条已过期摘要？`)) return;
+    pushUndo('重新生成全部过期摘要');
+    void runBusy(`重新生成 ${staleList.length} 条已过期摘要…`, async () => {
+        let done = 0, failed = 0;
+        for (const e of staleList) {
+            const chat = ctx.chat || [];
+            const to = Math.min(e.to, chat.length - 1);
+            if (to < e.from) continue;
+            busyLabel = `正在重新生成 ${floorLabel(e)}（${done + failed + 1}/${staleList.length}）…`;
+            updateAllUi();
+            try {
+                if (e.kind === 'merged' || e.from !== e.to) await summarizeRange(e.from, to, e);
+                else await summarizeFloor(e.from, { entry: e });
+                done++;
+            } catch (err) {
+                failed++;
+                warn('重新生成过期摘要失败', e, err);
+            }
+        }
+        toastr?.success?.(`已重新生成 ${done} 条过期摘要${failed ? `，失败 ${failed} 条（已标 ⚠，下次发送自动重试）` : ''}`);
+    });
+}
+
 function renderEntriesInner() {
     const st = store();
     const fold = foldRange();
-    const entries = sortedEntries();
+    const allEntries = sortedEntries();
+    const failures = st?.failures || {};
+    const entries = allEntries.filter(e => summaryEntryVisible(e, fold, failures));
     const out = [];
+
+    // ---- 批量维护 / 撤销 / 注入体量预警 ----
+    const sNow = settings();
+    const maint = [];
+    if (undoSnapshot) {
+        maint.push(`<span class="stfs-maint-item"><i class="fa-solid fa-rotate-left"></i> 可撤销：${esc(undoSnapshot.label)}</span><button class="stfs-btn sm" type="button" data-stfs="undo">撤销上一次操作</button>`);
+    }
+    const staleN = allEntries.filter(e => e.stale).length;
+    if (staleN) {
+        maint.push(`<span class="stfs-maint-item"><i class="fa-solid fa-triangle-exclamation"></i> ${staleN} 条摘要已过期</span><button class="stfs-btn sm" type="button" data-stfs="regen-stale" ${busy ? 'disabled' : ''}>重新生成全部过期</button>`);
+    }
+    const coveredAi = coveredAiCount();
+    const maintTh = Math.max(1, Number(sNow.maint_threshold) || 30);
+    if (sNow.maint_remind && coveredAi >= maintTh) {
+        maint.push(`<span class="stfs-maint-item"><i class="fa-solid fa-lightbulb"></i> 摘要库存已覆盖 ${coveredAi} 条 AI 消息（提醒阈值 ${maintTh}）→ 建议把较早的一批合并为「合并总结」（用上方的按范围选中）</span><button class="stfs-btn sm" type="button" data-stfs="maint-remind-off">关闭提醒</button>`);
+    }
+    if (maint.length) out.push(`<div class="stfs-maint-box">${maint.join('')}</div>`);
+
+    const usageWarn = injectionUsageWarning();
+    if (usageWarn) {
+        out.push(`<div class="stfs-inject-warn"><i class="fa-solid fa-gauge-high"></i> 注入体量预警：本次摘要注入约 ${Math.round(usageWarn.tokens)} tokens，占上下文上限 ${usageWarn.maxCtx} 的 ${usageWarn.pct.toFixed(0)}%（> ${usageWarn.threshold}%）。建议合并较早摘要，或减小「保留最近 AI 消息数」。</div>`);
+    }
 
     // 未摘要楼层（所有尚无摘要的 AI 楼层）：点楼号单独补摘，或「批量补摘」
     const missing = missingAiFloors();
-    const failures = st?.failures || {};
     if (missing.length) {
         const failedCount = missing.filter(f => failures[f]).length;
         out.push(`
@@ -2282,9 +2963,12 @@ function renderEntriesInner() {
         out.push(`<div class="stfs-fail-note stfs-fail-note-alone"><i class="fa-solid fa-triangle-exclamation"></i> 之前有 ${Object.keys(failures).length} 层摘要失败，但对应楼层都已不在未摘要列表里（可能已被删除/已补摘）。</div>`);
     }
 
-    if (entries.length) {
-        out.push(`<div class="stfs-section-title">摘要库存 <span class="stfs-count">${entries.length}</span></div>`);
-        for (const e of entries) {
+    if (allEntries.length) {
+        const isFiltered = entries.length !== allEntries.length || !!String(summarySearch || '').trim() || summaryFilter !== 'all';
+        out.push(`<div class="stfs-section-title">摘要库存 <span class="stfs-count">${entries.length}</span>${isFiltered ? ` <span class="stfs-muted">/ 共 ${allEntries.length} 条（已筛选）</span>` : ''}</div>`);
+        if (!entries.length) out.push('<div class="stfs-empty">没有符合搜索 / 筛选条件的摘要。</div>');
+        // 显示顺序：最新的楼层在前（倒序）。逻辑用的 sortedEntries() 仍保持升序。
+        for (const e of [...entries].reverse()) {
             const dirty = dirtyEntries.has(e.id);
             const textVal = dirty ? dirtyEntries.get(e.id) : e.text;
             const stTime = splitStoryTime(textVal).time;
@@ -2324,22 +3008,21 @@ function renderEntriesInner() {
         }
     }
 
-    if (!entries.length && !fold) {
+    if (!allEntries.length && !fold) {
         out.push(`<div class="stfs-empty">${settings().enabled
             ? '当前没有折叠楼层，也没有摘要。<br>当你发送下一条消息时，会自动总结上一楼的 AI 回复并存入摘要库存。'
             : '插件已暂停（不折叠 / 不注入 / 不自动摘要）。点右上角「已暂停 · 恢复」重新运行。'}</div>`);
-    } else if (!fold && entries.length) {
+    } else if (!fold && allEntries.length) {
         out.push('<div class="stfs-empty">当前没有折叠楼层（保留窗口覆盖了全部楼层），摘要暂不参与注入。</div>');
     }
     return out.join('');
 }
 
-/** 设置页「临时显示被隐藏的楼层」区块的 UI */
+/** 设置页「临时显示被隐藏的楼层」区块的 UI（只显示统计文字；不再逐个列楼号按钮，楼层多时太密） */
 function refreshRevealUi() {
     if (!modalRoot) return;
     const info = modalRoot.querySelector('#stfs_reveal_info');
-    const chips = modalRoot.querySelector('#stfs_reveal_chips');
-    if (!info && !chips) return;
+    if (!info) return;
     const chat = ctx?.chat || [];
     const hidden = [];
     let revealed = 0;
@@ -2349,20 +3032,17 @@ function refreshRevealUi() {
         if (m.is_system) hidden.push(i);
         else if (m.extra.st_fs_revealed) revealed++;
     }
-    if (info) {
-        info.textContent = hidden.length
-            ? `当前由本插件折叠（隐藏）：${hidden.length} 层${revealed ? ` · 已临时显示 ${revealed} 层` : ''}`
-            : (revealed ? `当前没有折叠楼层 · 已临时显示 ${revealed} 层` : '当前没有被本插件折叠的楼层');
-    }
-    if (chips) {
-        chips.innerHTML = hidden.map(i => `<button class="stfs-reveal-chip" type="button" data-stfs-reveal-floor="${i}" title="点击临时显示第 ${i} 楼">#${i}</button>`).join('');
-    }
+    const range = hidden.length ? `（#${hidden[0]}–#${hidden[hidden.length - 1]}）` : '';
+    info.textContent = hidden.length
+        ? `当前由本插件折叠（隐藏）：${hidden.length} 层${range}${revealed ? ` · 已临时显示 ${revealed} 层` : ''}`
+        : (revealed ? `当前没有折叠楼层 · 已临时显示 ${revealed} 层` : '当前没有被本插件折叠的楼层');
 }
 
 function updateModalUi() {
     if (!modalRoot || modalRoot.hidden) return;
     refreshOverview();
     try { refreshRevealUi(); } catch { /* noop */ }
+    try { refreshFilterUi(); } catch { /* noop */ }
     const ae = document.activeElement;
     const typingCard = !!(ae && modalRoot.contains(ae) && ae.tagName === 'TEXTAREA' && ae.classList.contains('stfs-card-text'));
     if (modalTab === 'cards') {
@@ -2419,7 +3099,7 @@ function injectionTokenDisplay() {
         countTokens(text).then(n => {
             if (injectTokenCache.text === mine) {
                 injectTokenCache.tokens = n;
-                try { refreshOverview(); } catch { /* noop */ }
+                try { updateAllUi(); } catch { /* noop */ }
             }
         }).catch(() => {});
     }
@@ -2436,7 +3116,7 @@ function recordInjectionSnapshot() {
             if (lastInjected === snap) {
                 snap.tokens = n;
                 snap.exact = true;
-                try { refreshOverview(); } catch { /* noop */ }
+                try { updateAllUi(); } catch { /* noop */ }
             }
         }).catch(() => {});
         refreshOverview();
@@ -2464,7 +3144,7 @@ function recordRequestStats(messages, kind = 'summary') {
         if (!Array.isArray(st.requestLog)) st.requestLog = [];
         st.requestLog.unshift(snap);
         if (st.requestLog.length > 10) st.requestLog.length = 10;
-        ctx.saveMetadataDebounced?.();
+        saveMeta();
         refreshOverview();
         Promise.all([countTokens(sys), countTokens(body)]).then(([a, b]) => {
             if (st.lastRequest !== snap) return;
@@ -2472,8 +3152,8 @@ function recordRequestStats(messages, kind = 'summary') {
             snap.userTokens = b;
             snap.tokens = a + b;
             snap.exact = true;
-            ctx.saveMetadataDebounced?.();
-            try { refreshOverview(); } catch { /* noop */ }
+            saveMeta();
+            try { updateAllUi(); } catch { /* noop */ }
         }).catch(() => {});
     } catch { /* noop */ }
 }
@@ -2590,24 +3270,35 @@ function refreshOverview() {
     }
 
     // 当前设置摘要
-    const modeLabel = s.api_mode === 'profile'
-        ? `连接配置 · ${s.profile_id || '（未填 ID）'}`
-        : s.api_mode === 'custom'
-            ? `自定义副 API · ${s.api_channel}${s.api_model ? ' · ' + s.api_model : ''}`
-            : '跟随主 API';
+    const modeLabel = s.api_mode === 'custom'
+        ? `自定义副 API · ${s.api_channel}${s.api_model ? ' · ' + s.api_model : ''}`
+        : '跟随主 API';
     const settingRows = [
         row('副 API 模式', modeLabel),
         row('发送前自动总结', s.auto_floor ? '开' : '关'),
         row('时间线', s.timeline ? '开' : '关'),
+        row('正文时间锚点', s.time_anchor ? (s.timeline ? '开' : '开（需先开启时间线）') : '关'),
         row('读取当前上下文', s.use_context ? '开' : '关'),
         row('读取世界书', s.use_world_info ? '开' : '关'),
         row('保留最近 AI 消息数', String(s.keep_recent_ai)),
+        row('注入体量预警', s.inject_warn ? `开（> ${s.inject_warn_pct}%）` : '关'),
+        row('合并提醒', s.maint_remind ? `开（≥ ${s.maint_threshold} 条 AI 消息）` : '关'),
         row('注入', `深度 ${s.depth} · 角色 ${s.role} · 世界书扫描 ${s.scan ? '开' : '关'}`),
         row('界面风格', s.theme || 'default'),
     ];
 
+    const ctxLimit = getContextLimitTokens();
+    if (ctxLimit > 0) {
+        floorRows.push(row('注入占上下文', `${tk.tokens} / ${ctxLimit} tokens（${(tk.tokens / ctxLimit * 100).toFixed(1)}%）`));
+    }
+    const usageWarn = injectionUsageWarning();
+    const warnHtml = usageWarn
+        ? `<div class="stfs-inject-warn"><i class="fa-solid fa-gauge-high"></i> 注入体量预警：本次摘要注入约 ${Math.round(usageWarn.tokens)} tokens，占上下文上限 ${usageWarn.maxCtx} 的 ${usageWarn.pct.toFixed(0)}%（> ${usageWarn.threshold}%）。</div>`
+        : '';
+
     host.innerHTML = `
         <div class="stfs-stat-cards">${cards.join('')}</div>
+        ${warnHtml}
         ${sec('摘要请求（最近一次）', `<div class="stfs-stat-list">${reqRows.join('')}</div>`)}
         ${sec('最近摘要请求记录（最多 10 条）', logHtml)}
         ${sec('楼层与摘要', `<div class="stfs-stat-list">${floorRows.join('')}</div>`)}
@@ -2634,9 +3325,15 @@ function syncSettingsForm() {
     setChk('#stfs_s_first', s.include_first);
     setChk('#stfs_s_auto_floor', s.auto_floor);
     setChk('#stfs_s_timeline', s.timeline);
+    setChk('#stfs_s_time_anchor', s.time_anchor);
+    setChk('#stfs_s_anchor_regex_hide', s.anchor_regex_hide);
     setChk('#stfs_s_use_context', s.use_context);
     setChk('#stfs_s_use_world_info', s.use_world_info);
     setChk('#stfs_s_scan', s.scan);
+    setChk('#stfs_s_inject_warn', s.inject_warn);
+    setVal('#stfs_s_inject_warn_pct', s.inject_warn_pct);
+    setChk('#stfs_s_maint_remind', s.maint_remind);
+    setVal('#stfs_s_maint_threshold', s.maint_threshold);
     setVal('#stfs_s_theme', s.theme);
     setChk('#stfs_s_entry_launcher', !!s.entry_points?.launcher);
     setChk('#stfs_s_entry_floating', !!s.entry_points?.floating);
@@ -2647,13 +3344,15 @@ function syncSettingsForm() {
     setVal('#stfs_s_url', s.api_url);
     setVal('#stfs_s_key', s.api_key);
     setVal('#stfs_s_model', s.api_model);
-    setVal('#stfs_s_profile', s.profile_id);
     setVal('#stfs_s_maxtokens', s.max_tokens);
     setVal('#stfs_s_temp', s.temperature);
     setVal('#stfs_s_timeout', s.api_timeout_sec);
     setVal('#stfs_s_prompt', s.prompt || DEFAULT_PROMPT);
+    setVal('#stfs_s_style', currentPromptStyle(s));
     setVal('#stfs_s_timeline_prompt', s.timeline_prompt || TIMELINE_REQUIREMENT);
+    setVal('#stfs_s_time_anchor_prompt', s.time_anchor_prompt || DEFAULT_TIME_ANCHOR_PROMPT);
     setVal('#stfs_s_merge_prompt', s.merge_prompt || DEFAULT_MERGE_PROMPT);
+    setVal('#stfs_s_merge_style', currentMergeStyle(s));
     setVal('#stfs_s_inject_prefix', s.inject_prefix);
     setVal('#stfs_s_inject_suffix', s.inject_suffix);
     syncSettingsVisibility();
@@ -2665,42 +3364,99 @@ function syncSettingsVisibility() {
     modalRoot.querySelectorAll('.stfs-sub[data-stfs-mode]').forEach(el => {
         el.hidden = el.getAttribute('data-stfs-mode') !== s.api_mode;
     });
-    refreshProfileList();
+    // 正文时间锚点：只在「摘要附带时间线」开启时显示
+    const tw = modalRoot.querySelector('#stfs_time_anchor_wrap');
+    if (tw) tw.hidden = !s.timeline;
+    const aw = modalRoot.querySelector('#stfs_anchor_regex_wrap');
+    if (aw) aw.hidden = !s.timeline;
+    refreshApiProfilesUi();
 }
 
-/** 尽力从已知的候选位置发现连接配置（拿不到就静默跳过） */
-function discoverProfiles() {
-    try {
-        const candidates = [
-            ctx?.extensionSettings?.connectionManager?.profiles,
-            ctx?.connectionManager?.profiles,
-            ctx?.power_user?.connection_profiles,
-            ctx?.power_user?.connect_profiles,
-            ctx?.connectionProfiles,
-        ];
-        for (const v of candidates) {
-            if (Array.isArray(v) && v.length) {
-                const list = v.filter(p => p && typeof p === 'object' && (p.id !== undefined || p.name !== undefined));
-                if (list.length) return list.map(p => ({ id: String(p.id ?? p.name ?? ''), name: String(p.name ?? p.id ?? '') }));
-            }
-        }
-    } catch { /* noop */ }
-    return null;
+/* ---------- 副 API 已保存配置（命名配置档） ---------- */
+
+function apiProfiles() {
+    const s = settings();
+    if (!Array.isArray(s.api_profiles)) s.api_profiles = [];
+    return s.api_profiles;
 }
 
-function refreshProfileList() {
+/** 刷新「已保存的副 API 配置」下拉 */
+function refreshApiProfilesUi() {
     if (!modalRoot) return;
-    const dl = modalRoot.querySelector('#stfs_profile_list');
-    if (!dl) return;
-    const list = discoverProfiles();
-    dl.innerHTML = '';
-    if (!list) return;
-    for (const p of list) {
-        const opt = document.createElement('option');
-        opt.value = p.id;
-        opt.label = p.name;
-        dl.appendChild(opt);
+    const sel = modalRoot.querySelector('#stfs_s_saved_profile');
+    if (!sel) return;
+    const list = apiProfiles();
+    const cur = settings().active_api_profile || '';
+    if (!list.some(p => p.id === cur)) settings().active_api_profile = '';
+    sel.innerHTML = `<option value="">— 选择已保存的配置（${list.length}）—</option>` +
+        list.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    sel.value = settings().active_api_profile || '';
+}
+
+/** 把当前自定义副 API 的字段保存为一份命名配置（同名覆盖 / 选中后改名更新） */
+function saveCurrentApiProfile() {
+    if (!modalRoot) return;
+    const s = settings();
+    const url = String(s.api_url || '').trim();
+    if (!url) { toastr?.warning?.('请先填写接口地址，再保存配置'); return; }
+    const list = apiProfiles();
+    const cur = list.find(p => p.id === s.active_api_profile);
+    let defName = cur?.name || '';
+    if (!defName) { try { defName = new URL(url).hostname; } catch { /* noop */ } }
+    const input = window.prompt('给这套副 API 配置起个名字（之后可在下拉里随时切换）', defName || '');
+    if (input === null) return;
+    const name = String(input).trim();
+    if (!name) { toastr?.warning?.('名字不能为空'); return; }
+    const snap = { channel: s.api_channel || 'openai', url, key: s.api_key || '', model: String(s.api_model || '').trim() };
+    const dup = list.find(p => p.id !== cur?.id && String(p.name).trim() === name);
+    if (dup) {
+        if (!window.confirm(`已有一个叫「${name}」的配置，是否覆盖它？`)) return;
+        Object.assign(dup, snap);
+        s.active_api_profile = dup.id;
+    } else if (cur && String(cur.name).trim() === name) {
+        Object.assign(cur, snap); // 同名 → 更新当前配置
+        s.active_api_profile = cur.id;
+    } else {
+        // 新名字（或尚未选中配置）→ 新建一套配置（原配置保持不变）
+        const p = { id: 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name, ...snap };
+        list.push(p);
+        s.active_api_profile = p.id;
     }
+    saveSettings();
+    refreshApiProfilesUi();
+    toastr?.success?.(`已保存副 API 配置：${name}`);
+}
+
+/** 切换到某份已保存的副 API 配置（填入接口类型 / 地址 / 密钥 / 模型） */
+function applyApiProfile(id) {
+    const s = settings();
+    if (!id) { s.active_api_profile = ''; saveSettings(); return; }
+    const p = apiProfiles().find(x => x.id === id);
+    if (!p) { refreshApiProfilesUi(); return; }
+    s.active_api_profile = p.id;
+    s.api_channel = p.channel || 'openai';
+    s.api_url = p.url || '';
+    s.api_key = p.key || '';
+    s.api_model = p.model || '';
+    saveSettings();
+    syncSettingsForm();
+    const pick = modalRoot?.querySelector('#stfs_s_model_pick');
+    if (pick) pick.hidden = true; // 模型列表属于上一个接口：切换配置后先隐藏，需要时再重新拉取
+    toastr?.info?.(`已切换到副 API 配置：${p.name}`);
+}
+
+/** 删除当前选中的已保存配置（输入框内容保留，不清空） */
+function deleteApiProfile() {
+    const s = settings();
+    const list = apiProfiles();
+    const cur = list.find(p => p.id === s.active_api_profile);
+    if (!cur) { toastr?.info?.('请先在下拉里选中要删除的已保存配置'); return; }
+    if (!window.confirm(`删除已保存的副 API 配置「${cur.name}」？\n（当前输入框里的接口地址 / 密钥不会被清空）`)) return;
+    s.api_profiles = list.filter(p => p.id !== cur.id);
+    s.active_api_profile = '';
+    saveSettings();
+    refreshApiProfilesUi();
+    toastr?.info?.(`已删除配置：${cur.name}`);
 }
 
 function updateDrawerUi() {
@@ -2769,6 +3525,7 @@ function pruneSelection() {
 }
 
 function updateAllUi() {
+    refreshCtx(); // UI 读取的是当前聊天的数据：切换聊天后这里的 ctx 必须是新的
     try { pruneSelection(); } catch { /* noop */ }
     try { updateDrawerUi(); } catch { /* noop */ }
     try { updateModalUi(); } catch (e) { warn('更新面板失败', e); }
@@ -2781,6 +3538,9 @@ function bindModalEvents(root) {
         if (e.target === root) { closeModal(); return; }
         const tabBtn = e.target.closest?.('[data-stfs-tab]');
         if (tabBtn) { switchTab(tabBtn.dataset.stfsTab); return; }
+
+        const filterBtn = e.target.closest?.('[data-stfs-filter]');
+        if (filterBtn) { summaryFilter = filterBtn.dataset.stfsFilter; refreshFilterUi(); updateAllUi(); return; }
 
         const act = e.target.closest?.('[data-stfs-entry-act]');
         if (act) {
@@ -2800,15 +3560,6 @@ function bindModalEvents(root) {
         const gen = e.target.closest?.('[data-stfs-gen-floor]');
         if (gen) { genFloor(Number(gen.dataset.stfsGenFloor)); return; }
 
-        const rv = e.target.closest?.('[data-stfs-reveal-floor]');
-        if (rv) {
-            const i = Number(rv.dataset.stfsRevealFloor);
-            const n = revealFloors([i]);
-            if (n > 0) toastr?.success?.(`已临时显示第 ${i} 楼`);
-            else toastr?.info?.(`第 ${i} 楼当前不是被本插件折叠的隐藏楼层`);
-            return;
-        }
-
         const d = e.target.closest?.('[data-stfs]');
         if (d) {
             const a = d.dataset.stfs;
@@ -2826,14 +3577,29 @@ function bindModalEvents(root) {
             else if (a === 'reveal-range') revealByRangeInput();
             else if (a === 'reveal-all') revealAllFloors();
             else if (a === 'reveal-restore') void restoreFoldLogic();
+            else if (a === 'save-api-profile') saveCurrentApiProfile();
+            else if (a === 'del-api-profile') deleteApiProfile();
             else if (a === 'rebuild-all') void rebuildAll();
             else if (a === 'clear-all') clearAllEntries();
+            else if (a === 'export-json') exportInventory();
+            else if (a === 'import-file') triggerImportFile();
+            else if (a === 'undo') undoLastAction();
+            else if (a === 'regen-stale') regenStaleEntries();
+            else if (a === 'maint-remind-off') {
+                settings().maint_remind = false;
+                saveSettings();
+                syncSettingsForm();
+                updateAllUi();
+                toastr?.info?.('已关闭合并提醒（可在设置页「维护」里重新开启）');
+            }
         }
     });
 
     root.addEventListener('change', (e) => {
         const el = e.target;
         if (!el) return;
+
+        if (el.id === 'stfs_import_file') { handleImportFileInput(el); return; }
 
         // 勾选待合并条目
         if (el.matches?.('[data-stfs-select]')) {
@@ -2850,7 +3616,15 @@ function bindModalEvents(root) {
             case 'stfs_s_keep': s.keep_recent_ai = Math.max(1, Number(el.value) || 1); void afterSettingChanged(true); break;
             case 'stfs_s_first': s.include_first = el.checked; void afterSettingChanged(true); break;
             case 'stfs_s_auto_floor': s.auto_floor = el.checked; saveSettings(); updateAllUi(); break;
-            case 'stfs_s_timeline': s.timeline = el.checked; saveSettings(); injectSummary(); updateAllUi(); break;
+            case 'stfs_s_timeline': s.timeline = el.checked; saveSettings(); injectSummary(); updateAllUi(); syncSettingsVisibility(); break;
+            case 'stfs_s_time_anchor': s.time_anchor = el.checked; saveSettings(); injectSummary(); updateAllUi(); break;
+            case 'stfs_s_anchor_regex_hide': {
+                s.anchor_regex_hide = el.checked; saveSettings();
+                const ch = syncAnchorRegexScript(true);
+                if (ch) toastr?.info?.(s.anchor_regex_hide ? '已自动注册全局正则：隐藏正文时间锚点标签（仅显示）' : '已移除该全局正则（正文时间标签恢复显示）');
+                break;
+            }
+            case 'stfs_s_merge_style': applyMergeStyle(el.value); break;
             case 'stfs_s_use_context': s.use_context = el.checked; saveSettings(); break;
             case 'stfs_s_use_world_info': s.use_world_info = el.checked; saveSettings(); break;
             case 'stfs_s_theme': s.theme = el.value; saveSettings(); applyTheme(); break;
@@ -2863,6 +3637,11 @@ function bindModalEvents(root) {
                 break;
             }
             case 'stfs_s_scan': s.scan = el.checked; saveSettings(); injectSummary(); break;
+            case 'stfs_s_style': applyPromptStyle(el.value); break;
+            case 'stfs_s_inject_warn': s.inject_warn = el.checked; saveSettings(); updateAllUi(); break;
+            case 'stfs_s_inject_warn_pct': s.inject_warn_pct = Math.max(1, Math.min(100, Number(el.value) || 50)); saveSettings(); updateAllUi(); break;
+            case 'stfs_s_maint_remind': s.maint_remind = el.checked; saveSettings(); updateAllUi(); break;
+            case 'stfs_s_maint_threshold': s.maint_threshold = Math.max(1, Math.min(999, Number(el.value) || 30)); saveSettings(); updateAllUi(); break;
             case 'stfs_s_role': s.role = el.value; saveSettings(); injectSummary(); break;
             case 'stfs_s_depth': s.depth = Math.max(0, Number(el.value) || 0); saveSettings(); injectSummary(); break;
             case 'stfs_s_mode': s.api_mode = el.value; saveSettings(); syncSettingsVisibility(); break;
@@ -2870,7 +3649,12 @@ function bindModalEvents(root) {
             case 'stfs_s_url': s.api_url = el.value.trim(); saveSettings(); break;
             case 'stfs_s_key': s.api_key = el.value; saveSettings(); break;
             case 'stfs_s_model': s.api_model = el.value.trim(); saveSettings(); break;
-            case 'stfs_s_profile': s.profile_id = el.value.trim(); saveSettings(); break;
+            case 'stfs_s_model_pick': if (el.value) {
+                s.api_model = el.value; saveSettings();
+                const mi = modalRoot?.querySelector('#stfs_s_model');
+                if (mi) mi.value = el.value;
+            } break;
+            case 'stfs_s_saved_profile': applyApiProfile(el.value); break;
             case 'stfs_s_maxtokens': s.max_tokens = Math.max(64, Number(el.value) || 800); saveSettings(); break;
             case 'stfs_s_temp': s.temperature = Math.min(2, Math.max(0, Number(el.value))); saveSettings(); break;
             case 'stfs_s_timeout': s.api_timeout_sec = Math.max(5, Math.min(3600, Number(el.value) || 180)); saveSettings(); break;
@@ -2887,12 +3671,20 @@ function bindModalEvents(root) {
         } else if (el?.id === 'stfs_s_prompt') {
             settings().prompt = el.value;
             saveSettings();
+            const stSel = modalRoot?.querySelector('#stfs_s_style');
+            if (stSel) stSel.value = currentPromptStyle(settings());
         } else if (el?.id === 'stfs_s_merge_prompt') {
             settings().merge_prompt = el.value;
             saveSettings();
+            const mSel = modalRoot?.querySelector('#stfs_s_merge_style');
+            if (mSel) mSel.value = currentMergeStyle(settings());
         } else if (el?.id === 'stfs_s_timeline_prompt') {
             settings().timeline_prompt = el.value;
             saveSettings();
+        } else if (el?.id === 'stfs_s_time_anchor_prompt') {
+            settings().time_anchor_prompt = el.value;
+            saveSettings();
+            injectSummary(); // 时间锚点提示词是立即 setExtensionPrompt 的，改完要重新注入
         } else if (el?.id === 'stfs_s_inject_prefix' || el?.id === 'stfs_s_inject_suffix') {
             settings()[el.id === 'stfs_s_inject_prefix' ? 'inject_prefix' : 'inject_suffix'] = el.value;
             saveSettings();
@@ -2900,6 +3692,10 @@ function bindModalEvents(root) {
             refreshOverview();
         } else if (el?.id === 'stfs_merge_range') {
             mergeRangeText = el.value;
+        } else if (el?.id === 'stfs_search') {
+            summarySearch = el.value;
+            refreshFilterUi();
+            updateAllUi();
         }
     });
 
@@ -2910,6 +3706,8 @@ function bindModalEvents(root) {
             saveSettings();
             const ta = root.querySelector('#stfs_s_prompt');
             if (ta) ta.value = DEFAULT_PROMPT;
+            const pSel = root.querySelector('#stfs_s_style');
+            if (pSel) pSel.value = currentPromptStyle(settings());
             toastr?.info?.('已恢复默认摘要提示词');
         }
         const mbtn = e.target.closest?.('#stfs_s_reset_merge_prompt');
@@ -2918,7 +3716,9 @@ function bindModalEvents(root) {
             saveSettings();
             const ta = root.querySelector('#stfs_s_merge_prompt');
             if (ta) ta.value = DEFAULT_MERGE_PROMPT;
-            toastr?.info?.('已恢复默认合并总结提示词');
+            const mSel = root.querySelector('#stfs_s_merge_style');
+            if (mSel) mSel.value = currentMergeStyle(settings());
+            toastr?.info?.('已恢复默认合并总结提示词（800 字）');
         }
         const tbtn = e.target.closest?.('#stfs_s_reset_timeline_prompt');
         if (tbtn) {
@@ -2927,6 +3727,15 @@ function bindModalEvents(root) {
             const ta = root.querySelector('#stfs_s_timeline_prompt');
             if (ta) ta.value = TIMELINE_REQUIREMENT;
             toastr?.info?.('已恢复默认时间线提示词');
+        }
+        const tabtn = e.target.closest?.('#stfs_s_reset_time_anchor_prompt');
+        if (tabtn) {
+            settings().time_anchor_prompt = DEFAULT_TIME_ANCHOR_PROMPT;
+            saveSettings();
+            const ta = root.querySelector('#stfs_s_time_anchor_prompt');
+            if (ta) ta.value = DEFAULT_TIME_ANCHOR_PROMPT;
+            injectSummary();
+            toastr?.info?.('已恢复默认正文时间锚点提示词');
         }
         const ibtn = e.target.closest?.('#stfs_s_reset_inject');
         if (ibtn) {
@@ -2946,22 +3755,24 @@ function bindModalEvents(root) {
             try {
                 lm.disabled = true;
                 const models = await fetchModels();
+                const uniq = Array.from(new Set(models.filter(Boolean)));
                 const dl = root.querySelector('#stfs_models');
                 if (dl) {
                     dl.innerHTML = '';
-                    for (const m of models.slice(0, 500)) {
+                    for (const m of uniq.slice(0, 500)) {
                         const opt = document.createElement('option');
                         opt.value = m;
                         dl.appendChild(opt);
                     }
                 }
-                toastr?.success?.(`已拉取 ${models.length} 个模型`);
-                if (!settings().api_model && models.length) {
-                    settings().api_model = models[0];
-                    saveSettings();
-                    const inp = root.querySelector('#stfs_s_model');
-                    if (inp) inp.value = models[0];
+                const pick = root.querySelector('#stfs_s_model_pick');
+                if (pick) {
+                    pick.innerHTML = `<option value="">— 从拉取到的 ${uniq.length} 个模型中选择 —</option>` +
+                        uniq.slice(0, 500).map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+                    pick.hidden = !uniq.length;
+                    pick.value = uniq.includes(settings().api_model) ? settings().api_model : '';
                 }
+                toastr?.success?.(`已拉取 ${uniq.length} 个模型；请用「模型」下方的下拉选择`);
             } catch (err) {
                 toastr?.error?.(String(err?.message || err), '拉取模型失败');
             } finally {
@@ -3021,6 +3832,7 @@ async function afterSettingChanged(resync) {
     }
     validateEntries();
     injectSummary();
+    try { syncAnchorRegexScript(true); } catch { /* noop */ }
     updateAllUi();
 }
 
@@ -3032,7 +3844,7 @@ let sendGuardsMounted = false;
 
 function init() {
     try {
-        ctx = window.SillyTavern?.getContext?.();
+        refreshCtx();
         if (!ctx) throw new Error('getContext 不可用');
         settings();
         ensureModal();
@@ -3049,6 +3861,7 @@ function init() {
         });
 
         injectSummary();
+        try { syncAnchorRegexScript(true); } catch { /* noop */ }
         void syncHidden({ commit: false }).then(() => {
             scheduleChatSave();
             validateEntries();
