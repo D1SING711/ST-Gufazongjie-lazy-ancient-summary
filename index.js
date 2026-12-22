@@ -1,5 +1,5 @@
 // @ts-nocheck
-// 懒人古法总结 v1.10.0（完全独立、无任何其它扩展依赖）
+// 懒人古法总结 v1.11.0（完全独立、无任何其它扩展依赖）
 //
 // 功能：
 //  - 摘要按楼层独立：每层 AI 回复可生成一条摘要（以楼层号标识，如 #28），保存在「摘要库存」
@@ -16,7 +16,7 @@ const MAX_TRANSCRIPT_CHARS = 60000;
 const LAUNCHER_ID = 'stfs_launcher';
 const DRAWER_HOST_ID = 'stfs-settings-host';
 const OVERLAY_ID = 'stfs_overlay';
-const PLUGIN_VERSION = '1.10.0'; // 发布时与 manifest.json 的 version 保持一致
+const PLUGIN_VERSION = '1.11.0'; // 发布时与 manifest.json 的 version 保持一致
 const PLUGIN_REPO = 'D1SING711/ST-Gufazongjie-lazy-ancient-summary';
 const PLUGIN_REPO_URL = `https://github.com/${PLUGIN_REPO}`;
 const UPDATE_MANIFEST_API_URL = `https://api.github.com/repos/${PLUGIN_REPO}/contents/manifest.json?ref=main`;
@@ -111,6 +111,29 @@ const MERGE_STYLE_PRESETS = [
 ];
 const DEFAULT_MERGE_PROMPT = MERGE_STYLE_PRESETS[1].text; // 默认 800 字
 
+// 原文范围总结的字数档位（选择后会填入 range_prompt；手动改过提示词即变成「自定义」）
+function buildRangePrompt(limit) {
+    return [
+        '你是剧情摘要整理助手。下面给出同一段聊天中、按楼层顺序排列的若干层原始对话（包含用户与 AI 的发言，带楼层号）。请直接根据这些原文写一份完整、可独立阅读的「合并总结」。',
+        '要求：',
+        '1. 按时间顺序梳理这段剧情：发生了什么、人物（含称呼）说了什么关键内容、作出的承诺 / 决定、获得或失去的重要物品、关系与态度变化、场景与时间推进、尚未解决的线索。',
+        '2. 省略重复和无关紧要的寒暄，但保留所有重要事件、设定、约定、状态与因果关系，不要遗漏关键转折。',
+        '3. 用第三人称客观陈述；不要评价、不要续写、不要抒情；不要编造原文没有的信息。',
+        '4. 保留具体的人名、地名、物品名与数字。',
+        `5. 使用与原文相同的语言；篇幅控制在 ${limit} 字以内。`,
+        '6. 直接输出总结正文，不要标题、前言，也不要逐条复述楼层号。',
+    ].join('\n');
+}
+
+const RANGE_STYLE_PRESETS = [
+    { id: 'r500', label: '500 字以内', limit: 500, text: buildRangePrompt(500) },
+    { id: 'r800', label: '800 字以内', limit: 800, text: buildRangePrompt(800) },
+    { id: 'r1500', label: '1500 字以内（默认）', limit: 1500, text: buildRangePrompt(1500) },
+    { id: 'r2000', label: '2000 字以内', limit: 2000, text: buildRangePrompt(2000) },
+    { id: 'r3000', label: '3000 字以内', limit: 3000, text: buildRangePrompt(3000) },
+];
+const DEFAULT_RANGE_PROMPT = RANGE_STYLE_PRESETS.find(p => p.id === 'r1500').text; // 默认 1500 字
+
 function currentMergeStyle(s) {
     const p = String(s?.merge_prompt || '').trim() || DEFAULT_MERGE_PROMPT;
     for (const preset of MERGE_STYLE_PRESETS) {
@@ -132,6 +155,30 @@ function applyMergeStyle(id) {
     const sel = modalRoot?.querySelector('#stfs_s_merge_style');
     if (sel) sel.value = preset.id;
     toastr?.info?.(`已切换合并总结长度预设：${preset.label}`);
+}
+
+/** 当前原文范围提示词对应的字数档位；手动改过（不匹配任何预设）返回 custom */
+function currentRangeStyle(s) {
+    const p = String(s?.range_prompt || '').trim() || DEFAULT_RANGE_PROMPT;
+    for (const preset of RANGE_STYLE_PRESETS) {
+        if (preset.text.trim() === p) return preset.id;
+    }
+    return 'custom';
+}
+
+/** 选择原文范围总结的字数预设：把预设文本填进「原文范围总结提示词」 */
+function applyRangeStyle(id) {
+    if (id === 'custom') return; // 保留当前文本，之后在文本框里手动编辑即变成自定义
+    const preset = RANGE_STYLE_PRESETS.find(p => p.id === id);
+    if (!preset) return;
+    const s = settings();
+    s.range_prompt = preset.text;
+    saveSettings();
+    const ta = modalRoot?.querySelector('#stfs_s_range_prompt');
+    if (ta) ta.value = preset.text;
+    const sel = modalRoot?.querySelector('#stfs_s_range_style');
+    if (sel) sel.value = preset.id;
+    toastr?.info?.(`已切换原文范围总结长度预设：${preset.label}`);
 }
 
 /* ---------- 正文时间锚点：自动注册「仅显示」隐藏正则（酒馆「正则」扩展） ---------- */
@@ -221,6 +268,14 @@ const MERGE_TIMELINE_REQUIREMENT = [
     '- 时间范围取所给摘要中出现的最早时间到最晚时间；只有一个时间点就写该时间。',
     '- 以所给摘要中已有的【】时间为准，不要编造或修改日期。',
     '- 所给摘要里完全没有时间信息时，不要加【】，直接输出正文。',
+].join('\n');
+
+// 「时间线」开启时，原文范围总结的追加要求（时间来自原始正文或正文首尾的时间锚点）
+const RANGE_TIMELINE_REQUIREMENT = [
+    '【时间线要求（原文范围总结）】',
+    '总结必须从剧情内时间起头：用【】标注这段剧情在故事世界中的日期与时刻，例如：【2086/8/30 07:40 - 2086/8/31 18:15】总结内容……',
+    '- 时间范围取本段原文（以及原文首尾的时间锚点，如有）中出现的最早时间到最晚时间；只有一个时间点就写该时间。',
+    '- 以原文给出的时间为准，不要编造或修改日期；原文完全没有时间信息时不要加【】，直接输出总结正文。',
 ].join('\n');
 
 // 「正文时间锚点」：开启后作为系统消息发给【正文生成】（不是摘要 API），要求 AI 在回复首尾输出时间标签
@@ -323,6 +378,7 @@ function settings() {
         api_timeout_sec: 180,   // 单次摘要 API 请求等待上限（秒）；超时直接算失败
         prompt: '',             // 每层摘要提示词，空 = 使用默认
         merge_prompt: '',       // 合并总结提示词，空 = 使用默认
+        range_prompt: '',       // 按范围直接总结原文的提示词，空 = 使用默认
         timeline_prompt: '',    // 时间线提示词（timeline 开启时追加），空 = 使用默认
         time_anchor_prompt: '', // 正文时间锚点提示词（time_anchor 开启时作为系统消息发给正文 API），空 = 使用默认
         maint_remind: true,     // 批量维护：摘要库存覆盖的 AI 消息数达到阈值时提醒合并
@@ -335,7 +391,7 @@ function settings() {
         inject_suffix: DEFAULT_INJECT_SUFFIX,  // 注入结尾，可用 {from} {to} {count}
         theme: 'default',       // 界面风格：default | sakura | ocean | forest | amber | mono
         entry_points: { launcher: true, floating: false, drawer: true, menu: true }, // 打开位置
-        defaults_rev: 2,        // 默认值迁移版本（内部用）
+        defaults_rev: 3,        // 默认值迁移版本（内部用）
     };
     // v1.4 默认值调整：先记下旧版本（旧配置没有 defaults_rev 字段 → 0），再补默认值
     const prevDefaultsRev = Number(s.defaults_rev) || 0;
@@ -349,6 +405,11 @@ function settings() {
         if (s.include_first === true) s.include_first = false;
         if (s.use_context === false) s.use_context = true;
         s.defaults_rev = 2;
+    }
+    // 原文范围总结的默认字数由旧的 800 调到 1500：只迁移一次旧默认文本，不碰自定义 / 新增的 800 档位
+    if (prevDefaultsRev < 3) {
+        if (String(s.range_prompt || '').trim() === buildRangePrompt(800).trim()) s.range_prompt = '';
+        s.defaults_rev = 3;
     }
     if (!s.entry_points || typeof s.entry_points !== 'object') s.entry_points = { ...defaults.entry_points };
     else for (const k of Object.keys(defaults.entry_points)) {
@@ -1074,23 +1135,50 @@ function stripTimeAnchorTags(text) {
         .trim();
 }
 
-/** 把一段楼层原文拼成可读转录（限长） */
-function buildTranscript(from, to) {
+/**
+ * 把一段楼层原文拼成可读转录（限长），并返回长度/截断信息。
+ * 范围总结用它提前提示用户会不会截断，避免生成一条「名义覆盖全范围、实际漏掉后半段」的摘要。
+ */
+function buildTranscriptInfo(from, to) {
     const chat = ctx.chat || [];
-    const lines = [];
-    let total = 0;
-    let truncated = false;
+    const blocks = [];
+    let sourceChars = 0;
     for (let i = from; i <= to && i < chat.length; i++) {
         const m = chat[i];
+        if (!m) continue;
         const text = cleanForPrompt(stripTimeAnchorTags(mesText(m)));
-        const line = `【第 ${i} 楼 · ${m?.is_user ? '用户' : 'AI'}${m?.name ? ' · ' + m.name : ''}】\n${text}`;
-        if (total + line.length > MAX_TRANSCRIPT_CHARS) { truncated = true; break; }
-        lines.push(line);
-        total += line.length;
+        if (!text) continue;
+        sourceChars += text.length;
+        blocks.push({
+            index: i,
+            line: `【第 ${i} 楼 · ${m?.is_user ? '用户' : 'AI'}${m?.name ? ' · ' + m.name : ''}】\n${text}`,
+        });
+    }
+    const lines = [];
+    let usedChars = 0;
+    let includedCount = 0;
+    let lastIncluded = from - 1;
+    let truncated = false;
+    for (const block of blocks) {
+        const separator = lines.length ? 2 : 0; // 行之间用 \n\n 连接，也计入单次发送上限
+        if (usedChars + separator + block.line.length > MAX_TRANSCRIPT_CHARS) { truncated = true; break; }
+        lines.push(block.line);
+        usedChars += separator + block.line.length;
+        includedCount++;
+        lastIncluded = block.index;
     }
     let text = lines.join('\n\n');
     if (truncated) text = '（注：本段楼层原文过长，后文已省略；请仅根据以下可见内容生成摘要。）\n\n' + text;
-    return text;
+    return {
+        text, truncated, includedCount,
+        omittedCount: blocks.length - includedCount,
+        lastIncluded, sourceChars, usedChars,
+    };
+}
+
+/** 把一段楼层原文拼成可读转录（限长） */
+function buildTranscript(from, to) {
+    return buildTranscriptInfo(from, to).text;
 }
 
 /** 单楼层摘要的 user 消息：说明 + （上一楼用户消息作参考）+ 本楼原文 + （时间锚点联动） */
@@ -1117,9 +1205,9 @@ function buildFloorUserContent(floor) {
 }
 
 /** 区间重建（合并总结「重新生成」）的 user 消息 */
-function buildRangeUserContent(from, to) {
+function buildRangeUserContent(from, to, info = buildTranscriptInfo(from, to)) {
     const chat = ctx.chat || [];
-    let content = `角色（AI）：${ctx.name2 || '？？？'}\n用户：${ctx.name1 || 'User'}\n本次需要整理第 ${from}–${to} 楼（共 ${to - from + 1} 个楼层）。\n\n【本段楼层原文】\n${buildTranscript(from, to)}`;
+    let content = `角色（AI）：${ctx.name2 || '？？？'}\n用户：${ctx.name1 || 'User'}\n本次需要整理第 ${from}–${to} 楼（共 ${to - from + 1} 个楼层）。\n\n【本段楼层原文】\n${info.text}`;
     if (settings().timeline) {
         const lines = [];
         for (let i = from; i <= to && i < chat.length; i++) {
@@ -1145,6 +1233,13 @@ function floorSystemPrompt(s) {
     if (!s.timeline) return base;
     const tl = String(s.timeline_prompt || '').trim() || TIMELINE_REQUIREMENT;
     return `${base}\n\n${tl}`;
+}
+
+/** 原文范围总结的 system 提示词：独立的 range_prompt（或默认）+ 可选的时间线要求 */
+function rangeSystemPrompt(s) {
+    const base = String(s.range_prompt || '').trim() || DEFAULT_RANGE_PROMPT;
+    if (!s.timeline) return base;
+    return `${base}\n\n${RANGE_TIMELINE_REQUIREMENT}`;
 }
 
 /**
@@ -1305,13 +1400,23 @@ async function summarizeFloorInner(floor, { entry = null } = {}) {
     return text;
 }
 
-/** 用原始楼层原文重建一条区间条目（合并总结的「重新生成」） */
-async function summarizeRange(from, to, entry) {
-    if (!entry) throw new Error('缺少要更新的摘要条目');
+/**
+ * 请求模型总结一段原始楼层正文（requestKind: range = 重建已有区间摘要；raw-range = 按范围直接总结原文）。
+ * 返回清洗后的摘要文本；不修改摘要库存，由调用方负责写入 / 替换。
+ */
+async function requestRangeSummaryText(from, to, { requestKind = 'range', transcript = null } = {}) {
+    const chat = ctx?.chat || [];
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to >= chat.length) {
+        throw new Error('楼层范围无效');
+    }
     const mdRef = ctx.chatMetadata;
+    const beforeHash = hashSpan(from, to);
     const s = settings();
-    const system = floorSystemPrompt(s);
-    const baseContent = buildRangeUserContent(from, to);
+    const info = transcript || buildTranscriptInfo(from, to);
+    if (info.truncated) throw new Error(`范围 #${from}–#${to} 的原文超过单次发送上限（${MAX_TRANSCRIPT_CHARS} 字符），请缩小范围后分段总结`);
+    if (!info.includedCount) throw new Error('所选范围没有可读取的正文内容');
+    const system = rangeSystemPrompt(s);
+    const baseContent = buildRangeUserContent(from, to, info);
     let userContent = s.use_context ? `${baseContent}\n\n${buildContextBlock(from, to)}` : baseContent;
     if (s.use_world_info) {
         const wiText = await getWorldInfoText();
@@ -1321,10 +1426,19 @@ async function summarizeRange(from, to, entry) {
         { role: 'system', content: system },
         { role: 'user', content: userContent },
     ];
-    const raw = await callLLM(messages, 'range');
+    const raw = await callLLM(messages, requestKind);
     const text = cleanOutput(raw);
     if (!text) throw new Error('模型未返回有效内容');
-    refreshCtx(); if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
+    refreshCtx();
+    if (ctx.chatMetadata !== mdRef) throw new Error('聊天已切换，已取消写入摘要');
+    if (hashSpan(from, to) !== beforeHash) throw new Error('请求期间楼层内容发生变化，已取消写入总结');
+    return text;
+}
+
+/** 用原始楼层原文重建一条区间条目（合并总结的「重新生成」） */
+async function summarizeRange(from, to, entry) {
+    if (!entry) throw new Error('缺少要更新的摘要条目');
+    const text = await requestRangeSummaryText(from, to);
 
     entry.text = text;
     entry.from = from;
@@ -1466,11 +1580,140 @@ function mergeSelected() {
     });
 }
 
+/**
+ * 读取 [from,to] 的原始对话，直接生成一条覆盖该范围的摘要并写入库存。
+ * 调用前必须已经校验范围且 info.truncated === false；失败不修改原摘要。
+ */
+async function summarizeRawFloors(from, to, { transcript = null, requestedTo = to } = {}) {
+    const text = await requestRangeSummaryText(from, to, { requestKind: 'raw-range', transcript });
+    refreshCtx();
+    const st = store();
+    if (!st) throw new Error('聊天元数据不可用');
+
+    // 写入前再确认没有「部分重叠」的旧摘要：完整落在范围内的会被替换，伸出范围外的不能悄悄删掉。
+    const partial = sortedEntries().filter(e => e.from <= to && e.to >= from && !(e.from >= from && e.to <= to));
+    if (partial.length) {
+        throw new Error(`范围与已有摘要 ${partial.slice(0, 4).map(e => floorLabel(e)).join('、')} 部分重叠，已取消写入`);
+    }
+    pushUndo(`总结第 ${from}–${to} 楼原文`);
+    const removed = st.entries.filter(e => e && e.from >= from && e.to <= to);
+    const removedIds = new Set(removed.map(e => e.id));
+    st.entries = st.entries.filter(e => !removedIds.has(e?.id));
+    for (const id of removedIds) {
+        dirtyEntries.delete(id);
+        selectedEntries.delete(id);
+    }
+    st.entries.push({
+        id: genId(),
+        from,
+        to,
+        kind: from === to ? 'floor' : 'merged',
+        text,
+        updatedAt: nowLabel(),
+        hash: hashSpan(from, to),
+        stale: false,
+        manual: false,
+    });
+    if (st.failures && typeof st.failures === 'object') {
+        for (let i = from; i <= to; i++) delete st.failures[i];
+    }
+    st.lastMerge = { from, to, at: Date.now() };
+    mergeRangeText = '';
+    saveMeta();
+    injectSummary();
+    updateAllUi();
+    const tail = requestedTo > to
+        ? `（因单次长度上限，本次只包含 #${from}–#${to}；剩余可输入 ${to + 1}-${requestedTo} 继续）`
+        : '';
+    toastr?.success?.(`已将 #${from}–#${to} 楼原文总结为一条摘要${tail}`);
+    return text;
+}
+
+/**
+ * 合并栏「总结原文」按钮：解析输入的范围、提示替换与长度限制，然后调用模型直接总结原始对话。
+ * 例：输入 0-30 → 一次总结 #0–#30 的原文并生成一条覆盖该范围的合并总结，无需逐层摘要。
+ */
+function summarizeRawRange() {
+    if (busy) { toastr?.warning?.('摘要正在生成中，请稍候'); return; }
+    refreshCtx();
+    if (!ctx) return;
+    const inputEl = modalRoot?.querySelector('#stfs_merge_range');
+    const rawInput = String(inputEl ? inputEl.value : mergeRangeText).trim();
+    mergeRangeText = rawInput;
+    const ranges = parseFloorRange(rawInput);
+    if (!ranges.length) {
+        toastr?.warning?.('范围格式无法识别：请输入形如 0-30 的连续楼层范围（也支持 #0–#30）');
+        return;
+    }
+    if (ranges.length !== 1) {
+        toastr?.warning?.('直接总结原文一次只支持一个连续范围，例如 0-30');
+        return;
+    }
+    const from = ranges[0].from;
+    const requestedTo = ranges[0].to;
+    const chat = ctx?.chat || [];
+    if (!chat.length) {
+        toastr?.warning?.('当前聊天没有可总结的楼层');
+        return;
+    }
+    if (requestedTo > chat.length - 1) {
+        toastr?.warning?.(`结束楼层 #${requestedTo} 超出当前聊天（共 ${chat.length} 楼，最大 #${Math.max(0, chat.length - 1)}）`);
+        return;
+    }
+    const st = store();
+    if (!st) return;
+
+    let info = buildTranscriptInfo(from, requestedTo);
+    if (info.truncated && info.lastIncluded < from) {
+        toastr?.warning?.(`#${from} 楼起的原文超过单次发送上限（${MAX_TRANSCRIPT_CHARS} 字符），没有任何完整楼层能发送；请缩小范围后分段总结`);
+        return;
+    }
+    if (!info.includedCount) {
+        toastr?.warning?.('这个范围内没有可读取的正文内容');
+        return;
+    }
+    let to = requestedTo;
+    let tooLong = false;
+    let originalSourceChars = info.sourceChars;
+    if (info.truncated) {
+        tooLong = true;
+        to = info.lastIncluded;
+        info = buildTranscriptInfo(from, to); // 只保留能完整发送的楼层；不要带截断提示给模型
+    }
+
+    const existing = sortedEntries();
+    const contained = existing.filter(e => e.from >= from && e.to <= to);
+    const partial = existing.filter(e => e.from <= to && e.to >= from && !(e.from >= from && e.to <= to));
+    if (partial.length) {
+        const desc = partial.slice(0, 4).map(e => floorLabel(e)).join('、') + (partial.length > 4 ? ' 等' : '');
+        toastr?.warning?.(`范围 #${from}–#${to} 与已有摘要 ${desc} 部分重叠，无法安全替换。请把范围设为完整覆盖已有摘要的范围，或先删除那条摘要再试。`);
+        return;
+    }
+    const dirtyInside = contained.filter(e => dirtyEntries.has(e.id));
+    const existingText = contained.length
+        ? `范围内已有 ${contained.length} 条摘要（${contained.slice(0, 6).map(e => floorLabel(e)).join('、')}${contained.length > 6 ? ' …' : ''}），成功后会被这一条新摘要替换。`
+        : '范围内没有旧摘要，将新建一条覆盖该范围的摘要。';
+    const dirtyText = dirtyInside.length ? `\n注意：其中 ${dirtyInside.length} 条摘要有未保存的手动编辑，也会被替换。` : '';
+    const lengthText = tooLong
+        ? `\n\n⚠ 原文过长：原范围 #${from}–#${requestedTo} 正文约 ${originalSourceChars} 字，超过单次发送上限（${MAX_TRANSCRIPT_CHARS} 字符）。\n本次只能完整发送 #${from}–#${to} 共 ${info.includedCount} 层（约 ${info.usedChars} 字符，含楼层标注）；#${to + 1}–#${requestedTo} 的 ${requestedTo - to} 层不会被发送，本次也不会覆盖它们。\n继续 = 先总结 #${from}–#${to}；剩余楼层之后可另选范围继续。`
+        : `\n本次会发送 ${info.includedCount} 层原文（约 ${info.usedChars} 字符，含楼层标注），调用一次摘要模型。`;
+    const ok = window.confirm(
+        `将第 ${from}–${to} 楼的原始对话直接总结为一条摘要？\n` +
+        existingText + dirtyText + lengthText
+    );
+    if (!ok) return;
+
+    void runBusy(`正在总结第 ${from}–${to} 楼原文…`, async () => {
+        await summarizeRawFloors(from, to, { transcript: info, requestedTo });
+    });
+}
+
 /** 解析楼层范围输入：支持 0-36 / #0–#36 / 0~36 / 1,3,5-9 / 单个楼层号 */
 function parseFloorRange(input) {
     let raw = String(input ?? '').trim();
     if (!raw) return [];
     raw = raw.replace(/[#＃]/g, '').replace(/[–—~～到至]/g, '-');
+    raw = raw.replace(/\s*-\s*/g, '-'); // 允许 "0 - 30" 这类连字符两侧带空格的范围
     const segs = raw.split(/[,，;；、\s]+/).filter(Boolean);
     const out = [];
     for (const seg of segs) {
@@ -2515,6 +2758,30 @@ const MODAL_HTML = `
 
         <hr class="stfs-hr" />
         <details class="stfs-acc">
+            <summary>原文范围总结提示词 <span class="stfs-muted">（「总结原文」和区间重建时使用；可编辑，留空使用默认）</span></summary>
+            <div class="stfs-acc-body">
+                <div class="stfs-field">
+                    <label for="stfs_s_range_style">原文范围总结长度预设</label>
+                    <select id="stfs_s_range_style">
+                        <option value="r500">500 字以内</option>
+                        <option value="r800">800 字以内</option>
+                        <option value="r1500">1500 字以内（默认）</option>
+                        <option value="r2000">2000 字以内</option>
+                        <option value="r3000">3000 字以内</option>
+                        <option value="custom">自定义（手动编辑提示词）</option>
+                    </select>
+                    <p class="stfs-help">选择档位会替换「原文范围总结提示词」里的字数要求；手动改过提示词后会自动变成「自定义」。默认 1500 字。这里只改提示词的字数要求，不会自动调整「最大输出 tokens」——选较长档位时请确认最大输出 tokens 足够，避免总结被截断。</p>
+                </div>
+                <textarea id="stfs_s_range_prompt" class="stfs-prompt" rows="9" spellcheck="false"></textarea>
+                <div class="stfs-toolbar">
+                    <button id="stfs_s_reset_range_prompt" class="stfs-btn" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认原文范围总结提示词</button>
+                </div>
+                <p class="stfs-help">模型收到的是范围内的原始楼层对话（不是已有摘要）。时间线开启时还会追加「起止剧情时间」的要求；合并已有摘要仍使用上面的「合并总结提示词」。</p>
+            </div>
+        </details>
+
+        <hr class="stfs-hr" />
+        <details class="stfs-acc">
             <summary>注入模板 <span class="stfs-muted">（包裹注入摘要的前缀与结尾，可自由填写）</span></summary>
             <div class="stfs-acc-body">
                 <div class="stfs-field">
@@ -2831,7 +3098,7 @@ function renderMergeBar() {
     const chosen = sortedEntries().filter(e => selectedEntries.has(e.id));
     const info = chosen.length
         ? `已选 ${chosen.length} 条摘要：${chosen.map(e => floorLabel(e)).join('、')}`
-        : '勾选条目、点「全选」，或输入楼层范围（如 0-36），再合并为「合并总结」或「删除所选」';
+        : '勾选已有摘要可合并 / 删除；旧聊天没有逐层摘要时，填好下方范围直接点「总结原文」';
     const lm = store()?.lastMerge;
     const placeholder = lm && Number.isFinite(lm.to) ? `如 ${lm.to + 1}-${lm.to + 30}` : '如 0-36';
     const hint = lastMergeHint();
@@ -2845,11 +3112,13 @@ function renderMergeBar() {
             <button class="stfs-btn sm" type="button" data-stfs="merge-clear" ${chosen.length ? '' : 'disabled'}>清除选择</button>
         </div>
         <div class="stfs-merge-row">
-            <span class="stfs-merge-range-label">按楼层选：</span>
-            <input id="stfs_merge_range" class="stfs-merge-range" type="text" autocomplete="off" value="${esc(mergeRangeText)}" placeholder="${esc(placeholder)}" title="输入楼层范围，如 0-36；支持 #0–#36、1,3,5-9" />
-            <button class="stfs-btn sm" type="button" data-stfs="select-range" ${busy ? 'disabled' : ''}>按范围选中</button>
-            <span class="stfs-merge-range-hint">支持 0-36、#0–#36、1,3,5-9，回车确认</span>
+            <span class="stfs-merge-range-label">楼层范围：</span>
+            <input id="stfs_merge_range" class="stfs-merge-range" type="text" autocomplete="off" value="${esc(mergeRangeText)}" placeholder="${esc(placeholder)}" title="输入楼层范围，如 0-30；支持 #0–#30、1,3,5-9" />
+            <button class="stfs-btn sm" type="button" data-stfs="select-range" ${busy ? 'disabled' : ''}>按范围选中摘要</button>
+            <button class="stfs-btn primary sm" type="button" data-stfs="summarize-raw-range" ${busy ? 'disabled' : ''} title="把该范围的原始对话直接交给摘要模型，生成一条覆盖该范围的总结（无需逐层摘要）"><i class="fa-solid fa-wand-magic-sparkles"></i> 总结原文</button>
+            <span class="stfs-merge-range-hint">支持 0-30、#0–#30、1,3,5-9；回车＝按范围选中摘要</span>
         </div>
+        <div class="stfs-raw-range-note"><i class="fa-solid fa-wand-magic-sparkles"></i> 「总结原文」会直接读取该范围的原始对话（用户 + AI），一次生成一条覆盖该范围的合并总结，并替换范围内的旧摘要。</div>
         ${hint ? `<div class="stfs-merge-last"><i class="fa-solid fa-circle-check"></i> ${esc(hint)}</div>` : ''}`;
 }
 
@@ -3360,6 +3629,10 @@ function recordInjectionSnapshot() {
     } catch { /* noop */ }
 }
 
+const REQUEST_KIND_LABELS = {
+    floor: '单层摘要', range: '区间重建', 'raw-range': '原文范围总结', merge: '合并总结', summary: '摘要',
+};
+
 /** 记录一次「插件发给摘要 API」的请求上下文 token 总量（系统提示 + 用户消息），存入当前聊天元数据 */
 function recordRequestStats(messages, kind = 'summary') {
     try {
@@ -3398,8 +3671,7 @@ function recordRequestStats(messages, kind = 'summary') {
 /** 「上次摘要请求」chip 文本 */
 function requestStatsChipText(lr) {
     if (!lr || !Number.isFinite(lr.tokens)) return '';
-    const labels = { floor: '单层摘要', range: '区间重建', merge: '合并总结', summary: '摘要' };
-    const label = labels[lr.kind] || '摘要';
+    const label = REQUEST_KIND_LABELS[lr.kind] || '摘要';
     const t = new Date(lr.at).toLocaleTimeString('zh-CN', { hour12: false });
     return `上次${label}请求 ${lr.tokens} tokens（系统 ${lr.systemTokens} + 正文 ${lr.userTokens}）· ${t}${lr.exact ? '' : ' · 估算'}`;
 }
@@ -3423,7 +3695,7 @@ function refreshOverview() {
     const singleCount = entries.length - mergedCount;
     const tk = injectionTokenDisplay();
     const lr = st?.lastRequest;
-    const lrKind = lr ? (({ floor: '单层摘要', range: '区间重建', merge: '合并总结', summary: '摘要' })[lr.kind] || '摘要') : '';
+    const lrKind = lr ? (REQUEST_KIND_LABELS[lr.kind] || '摘要') : '';
     const w = computeWindow();
     const timeStr = (at) => { try { return new Date(at).toLocaleString('zh-CN', { hour12: false }); } catch { return ''; } };
     const shortTime = (at) => { try { return new Date(at).toLocaleTimeString('zh-CN', { hour12: false }); } catch { return ''; } };
@@ -3486,7 +3758,7 @@ function refreshOverview() {
     let logHtml;
     if (log.length) {
         logHtml = `<div class="stfs-req-list">${log.map(r => {
-            const kl = (({ floor: '单层摘要', range: '区间重建', merge: '合并总结', summary: '摘要' })[r.kind] || '摘要');
+            const kl = REQUEST_KIND_LABELS[r.kind] || '摘要';
             return `<div class="stfs-req-item"><span>${esc(shortTime(r.at))} · ${esc(kl)}</span><span>${r.tokens} tokens（系统 ${r.systemTokens} + 正文 ${r.userTokens}）${r.exact ? '' : ' · 估'}</span></div>`;
         }).join('')}</div>`;
     } else {
@@ -3590,6 +3862,8 @@ function syncSettingsForm() {
     setVal('#stfs_s_time_anchor_prompt', s.time_anchor_prompt || DEFAULT_TIME_ANCHOR_PROMPT);
     setVal('#stfs_s_merge_prompt', s.merge_prompt || DEFAULT_MERGE_PROMPT);
     setVal('#stfs_s_merge_style', currentMergeStyle(s));
+    setVal('#stfs_s_range_prompt', s.range_prompt || DEFAULT_RANGE_PROMPT);
+    setVal('#stfs_s_range_style', currentRangeStyle(s));
     setVal('#stfs_s_inject_prefix', s.inject_prefix);
     setVal('#stfs_s_inject_suffix', s.inject_suffix);
     syncSettingsVisibility();
@@ -3805,6 +4079,7 @@ function bindModalEvents(root) {
             else if (a === 'fill-missing') fillMissing();
             else if (a === 'resync' || a === 'resync2') void doResync(true);
             else if (a === 'merge-selected') mergeSelected();
+            else if (a === 'summarize-raw-range') summarizeRawRange();
             else if (a === 'merge-clear') clearSelection();
             else if (a === 'select-all') selectAllEntries();
             else if (a === 'select-range') selectByRangeInput();
@@ -3863,6 +4138,7 @@ function bindModalEvents(root) {
                 break;
             }
             case 'stfs_s_merge_style': applyMergeStyle(el.value); break;
+            case 'stfs_s_range_style': applyRangeStyle(el.value); break;
             case 'stfs_s_use_context': s.use_context = el.checked; saveSettings(); break;
             case 'stfs_s_use_world_info': s.use_world_info = el.checked; saveSettings(); break;
             case 'stfs_s_theme': s.theme = el.value; saveSettings(); applyTheme(); break;
@@ -3916,6 +4192,11 @@ function bindModalEvents(root) {
             saveSettings();
             const mSel = modalRoot?.querySelector('#stfs_s_merge_style');
             if (mSel) mSel.value = currentMergeStyle(settings());
+        } else if (el?.id === 'stfs_s_range_prompt') {
+            settings().range_prompt = el.value;
+            saveSettings();
+            const rSel = modalRoot?.querySelector('#stfs_s_range_style');
+            if (rSel) rSel.value = currentRangeStyle(settings());
         } else if (el?.id === 'stfs_s_timeline_prompt') {
             settings().timeline_prompt = el.value;
             saveSettings();
@@ -3957,6 +4238,16 @@ function bindModalEvents(root) {
             const mSel = root.querySelector('#stfs_s_merge_style');
             if (mSel) mSel.value = currentMergeStyle(settings());
             toastr?.info?.('已恢复默认合并总结提示词（800 字）');
+        }
+        const rbtn = e.target.closest?.('#stfs_s_reset_range_prompt');
+        if (rbtn) {
+            settings().range_prompt = DEFAULT_RANGE_PROMPT;
+            saveSettings();
+            const ta = root.querySelector('#stfs_s_range_prompt');
+            if (ta) ta.value = DEFAULT_RANGE_PROMPT;
+            const rSel = root.querySelector('#stfs_s_range_style');
+            if (rSel) rSel.value = currentRangeStyle(settings());
+            toastr?.info?.('已恢复默认原文范围总结提示词（1500 字）');
         }
         const tbtn = e.target.closest?.('#stfs_s_reset_timeline_prompt');
         if (tbtn) {
