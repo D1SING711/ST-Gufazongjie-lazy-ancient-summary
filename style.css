@@ -16,6 +16,7 @@
     --stfs-bg: var(--SmartThemeBlurTintColor, #1b1d26);
     --stfs-field-bg: rgba(0, 0, 0, 0.22);
     --stfs-warn: #e8b04a;
+    --stfs-ok: #6fcf9a;
     --stfs-danger: #e06c6c;
 }
 
@@ -198,15 +199,174 @@ body.stfs-modal-open {
 }
 
 .stfs-version {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font: inherit;
+    line-height: 1.5;
+    color: var(--stfs-text);
+    background: transparent;
     font-size: 10px;
-    opacity: 0.5;
-    padding: 1px 6px;
+    opacity: 0.68;
+    padding: 2px 8px;
     border: 1px solid var(--stfs-border);
     border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.stfs-version:hover,
+.stfs-version:focus-visible {
+    opacity: 1;
+    color: var(--stfs-accent);
+    border-color: var(--stfs-accent);
+    background: var(--stfs-accent-soft);
+    outline: none;
+}
+
+.stfs-version:disabled {
+    cursor: wait;
+    opacity: 0.8;
+}
+
+.stfs-version i {
+    font-size: 9px;
+}
+
+.stfs-version-sep {
+    opacity: 0.45;
+}
+
+.stfs-version.is-checking i {
+    animation: stfs-version-spin 0.9s linear infinite;
+}
+
+.stfs-version.is-latest {
+    color: var(--stfs-ok);
+    border-color: rgba(111, 207, 154, 0.55);
+    opacity: 1;
+}
+
+.stfs-version.has-update {
+    color: var(--stfs-ok);
+    border-color: var(--stfs-ok);
+    background: rgba(111, 207, 154, 0.14);
+    opacity: 1;
+    font-weight: 600;
+}
+
+.stfs-version.is-error {
+    color: var(--stfs-danger);
+    border-color: rgba(224, 108, 108, 0.55);
+    opacity: 1;
+}
+
+@keyframes stfs-version-spin {
+    to { transform: rotate(360deg); }
+}
+
+/* 版本检查结果条（位于标题栏下方，不遮挡摘要内容） */
+.stfs-update-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 9px 18px;
+    border-bottom: 1px solid var(--stfs-border);
+    background: var(--stfs-accent-soft);
+    color: var(--stfs-text);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.stfs-update-panel[hidden] {
+    display: none !important;
+}
+
+.stfs-update-panel.is-latest {
+    background: rgba(111, 207, 154, 0.11);
+}
+
+.stfs-update-panel.is-available {
+    background: rgba(111, 207, 154, 0.16);
+}
+
+.stfs-update-panel.is-error {
+    background: rgba(224, 108, 108, 0.1);
+}
+
+.stfs-update-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    color: var(--stfs-accent);
+}
+
+.stfs-update-panel.is-latest .stfs-update-icon,
+.stfs-update-panel.is-available .stfs-update-icon {
+    color: var(--stfs-ok);
+}
+
+.stfs-update-panel.is-error .stfs-update-icon {
+    color: var(--stfs-danger);
+}
+
+.stfs-update-panel.is-checking .stfs-update-icon i {
+    animation: stfs-version-spin 0.9s linear infinite;
+}
+
+.stfs-update-text {
+    flex: 1 1 220px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.stfs-update-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    padding: 3px 9px;
+    border: 1px solid var(--stfs-ok);
+    border-radius: 7px;
+    color: var(--stfs-ok);
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.stfs-update-link:hover,
+.stfs-update-link:focus-visible {
+    background: rgba(111, 207, 154, 0.16);
+    outline: none;
+}
+
+.stfs-update-link i {
+    font-size: 10px;
+}
+
+.stfs-update-note {
+    flex: 1 0 100%;
+    color: var(--stfs-muted);
+    font-size: 11px;
+}
+
+.stfs-update-panel .stfs-mini {
+    flex: 0 0 auto;
+    margin-left: auto;
 }
 
 .stfs-spacer {
     flex: 1 1 auto;
+}
+
+.stfs-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    margin-left: auto;
 }
 
 .stfs-icon-btn {
@@ -1200,6 +1360,27 @@ body.stfs-modal-open {
     .stfs-header,
     .stfs-overview,
     .stfs-footer {
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+
+    /* 窄屏放不下标题 + 版本号 + 电源按钮时换行，不挤压按钮 */
+    .stfs-header {
+        flex-wrap: wrap;
+        row-gap: 6px;
+    }
+
+    .stfs-version {
+        gap: 4px;
+        padding: 2px 6px;
+        font-size: 9.5px;
+    }
+
+    .stfs-power-btn {
+        padding: 0 8px;
+    }
+
+    .stfs-update-panel {
         padding-left: 12px;
         padding-right: 12px;
     }

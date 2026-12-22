@@ -1,5 +1,5 @@
 // @ts-nocheck
-// 懒人古法总结 v1.9.1（完全独立、无任何其它扩展依赖）
+// 懒人古法总结 v1.10.0（完全独立、无任何其它扩展依赖）
 //
 // 功能：
 //  - 摘要按楼层独立：每层 AI 回复可生成一条摘要（以楼层号标识，如 #28），保存在「摘要库存」
@@ -16,6 +16,12 @@ const MAX_TRANSCRIPT_CHARS = 60000;
 const LAUNCHER_ID = 'stfs_launcher';
 const DRAWER_HOST_ID = 'stfs-settings-host';
 const OVERLAY_ID = 'stfs_overlay';
+const PLUGIN_VERSION = '1.10.0'; // 发布时与 manifest.json 的 version 保持一致
+const PLUGIN_REPO = 'D1SING711/ST-Gufazongjie-lazy-ancient-summary';
+const PLUGIN_REPO_URL = `https://github.com/${PLUGIN_REPO}`;
+const UPDATE_MANIFEST_API_URL = `https://api.github.com/repos/${PLUGIN_REPO}/contents/manifest.json?ref=main`;
+const UPDATE_MANIFEST_RAW_URL = `https://raw.githubusercontent.com/${PLUGIN_REPO}/main/manifest.json`;
+const UPDATE_CHECK_TIMEOUT_MS = 12000;
 
 const log = (...a) => console.log('[古法摘要]', ...a);
 const warn = (...a) => console.warn('[古法摘要]', ...a);
@@ -260,6 +266,7 @@ let chatEpoch = 0;                // 聊天切换代数：每次切聊天 +1，�
 let summarySearch = '';           // 摘要搜索关键词
 let summaryFilter = 'all';        // 摘要筛选：all | stale | failed | manual | uninjected
 let undoSnapshot = null;          // 上一次可撤销操作的快照（内存级；切换聊天即清除）
+let updateCheckState = { status: 'idle', latest: '', error: '' }; // idle | checking | latest | available | error
 
 /**
  * 重新调用 window.SillyTavern.getContext() 取最新上下文。
@@ -2251,11 +2258,18 @@ const MODAL_HTML = `
 <div class="stfs-dialog" role="dialog" aria-modal="true" aria-label="懒人古法总结">
     <div class="stfs-header">
         <div class="stfs-title"><i class="fa-solid fa-scroll"></i><span>懒人古法总结</span></div>
-        <span class="stfs-version">v1.9.0</span>
+        <button class="stfs-version" type="button" id="stfs_check_update" data-stfs="check-update" title="检查 GitHub 上是否有新版本">
+            <span>v${PLUGIN_VERSION}</span>
+            <span class="stfs-version-sep" aria-hidden="true">·</span>
+            <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i><span id="stfs_update_action">检查更新</span>
+        </button>
         <span class="stfs-spacer"></span>
-        <button class="stfs-power-btn" type="button" id="stfs_power_btn" data-stfs="toggle-enabled" title="点击暂停 / 恢复整个插件"><i class="fa-solid fa-pause"></i><span>运行中 · 暂停</span></button>
-        <button class="stfs-icon-btn" type="button" data-stfs="close" title="关闭（Esc）"><i class="fa-solid fa-xmark"></i></button>
+        <div class="stfs-header-actions">
+            <button class="stfs-power-btn" type="button" id="stfs_power_btn" data-stfs="toggle-enabled" title="点击暂停 / 恢复整个插件"><i class="fa-solid fa-pause"></i><span>运行中 · 暂停</span></button>
+            <button class="stfs-icon-btn" type="button" data-stfs="close" title="关闭（Esc）"><i class="fa-solid fa-xmark"></i></button>
+        </div>
     </div>
+    <div id="stfs_update_panel" class="stfs-update-panel" role="status" aria-live="polite" hidden></div>
     <div class="stfs-tabs">
         <button class="stfs-tab active" type="button" data-stfs-tab="cards"><i class="fa-solid fa-layer-group"></i> 摘要库存</button>
         <button class="stfs-tab" type="button" data-stfs-tab="stats"><i class="fa-solid fa-chart-column"></i> 数据统计</button>
@@ -2567,6 +2581,189 @@ function applyTheme() {
     } catch { /* noop */ }
 }
 
+/* ---------- 版本号与检查更新 ---------- */
+
+/** 解析插件版本号（支持 1.10.0、v1.10.0、1.10.0-beta.1）；无法识别返回 null */
+function parsePluginVersion(value) {
+    const m = String(value ?? '').trim().match(/^[vV]?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/);
+    if (!m) return null;
+    return { core: m[1].split('.').map(Number), pre: m[2] ? m[2].split('.') : [] };
+}
+
+/** 比较两个版本号：left > right 返回 1，相同 0，left < right 返回 -1；无法解析抛错 */
+function comparePluginVersions(left, right) {
+    const a = parsePluginVersion(left);
+    const b = parsePluginVersion(right);
+    if (!a || !b) throw new Error('无法识别的版本号');
+    const length = Math.max(a.core.length, b.core.length);
+    for (let i = 0; i < length; i++) {
+        const diff = (a.core[i] || 0) - (b.core[i] || 0);
+        if (diff) return diff > 0 ? 1 : -1;
+    }
+    // 预发布版本比同号正式版旧：1.10.0-beta.1 < 1.10.0
+    if (!a.pre.length && b.pre.length) return 1;
+    if (a.pre.length && !b.pre.length) return -1;
+    for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+        if (a.pre[i] === undefined) return -1;
+        if (b.pre[i] === undefined) return 1;
+        const an = /^\d+$/.test(a.pre[i]);
+        const bn = /^\d+$/.test(b.pre[i]);
+        if (an && bn) {
+            const diff = Number(a.pre[i]) - Number(b.pre[i]);
+            if (diff) return diff > 0 ? 1 : -1;
+        } else if (an) return -1;
+        else if (bn) return 1;
+        else if (a.pre[i] !== b.pre[i]) return a.pre[i] < b.pre[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+/** GitHub contents API 返回的 manifest.json（base64）→ 清单对象 */
+function decodeGithubManifestResponse(body) {
+    if (!body || body.encoding !== 'base64' || typeof body.content !== 'string') {
+        throw new Error('远端版本文件格式异常');
+    }
+    let manifest;
+    try {
+        const binary = atob(body.content.replace(/\s+/g, ''));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        manifest = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+    } catch {
+        throw new Error('远端版本文件格式异常');
+    }
+    if (!manifest || typeof manifest !== 'object') throw new Error('远端版本文件格式异常');
+    return manifest;
+}
+
+/**
+ * 读取仓库 main 分支 manifest.json 的 version（只读公开内容，不需要 Token）。
+ * 优先 GitHub contents API（发布后可立即读到）；被限流 / 临时失败时改读 raw.githubusercontent.com。
+ */
+async function fetchLatestPluginVersion() {
+    if (typeof fetch !== 'function') throw new Error('当前环境不支持联网检查');
+    const request = async (url, isApi) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), UPDATE_CHECK_TIMEOUT_MS);
+        try {
+            const res = await fetch(url, {
+                cache: 'no-store',
+                signal: controller.signal,
+                headers: isApi ? { Accept: 'application/vnd.github+json' } : {},
+            });
+            if (!res.ok) {
+                const err = new Error((res.status === 403 || res.status === 429)
+                    ? 'GitHub 请求受限，请稍后重试'
+                    : `GitHub 返回 HTTP ${res.status}`);
+                err.updateFallback = true;
+                throw err;
+            }
+            let manifest;
+            if (isApi) {
+                let body;
+                try { body = await res.json(); } catch { throw new Error('远端版本文件格式异常'); }
+                manifest = decodeGithubManifestResponse(body);
+            } else {
+                try { manifest = await res.json(); } catch { throw new Error('远端版本文件格式异常'); }
+            }
+            const version = String(manifest?.version ?? '').trim().replace(/^v/i, '');
+            if (!parsePluginVersion(version)) throw new Error('远端版本号无法识别');
+            return version;
+        } catch (err) {
+            if (err?.name === 'AbortError') throw new Error('请求超时，请检查网络后重试');
+            throw err;
+        } finally { clearTimeout(timer); }
+    };
+    try {
+        return await request(`${UPDATE_MANIFEST_API_URL}&t=${Date.now()}`, true);
+    } catch (err) {
+        if (!err?.updateFallback) throw err;
+        try {
+            return await request(`${UPDATE_MANIFEST_RAW_URL}?t=${Date.now()}`, false);
+        } catch { throw err; }
+    }
+}
+
+/** 版本检查结果条的内容（全部动态文本都转义） */
+function buildUpdatePanelHtml(state) {
+    const status = state?.status || 'idle';
+    if (status === 'checking') {
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></span>'
+            + '<span class="stfs-update-text">正在检查最新版本…</span>';
+    }
+    if (status === 'latest') {
+        const remote = state.latest && state.latest !== PLUGIN_VERSION ? `（GitHub 上为 v${esc(state.latest)}）` : '';
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-circle-check" aria-hidden="true"></i></span>'
+            + `<span class="stfs-update-text">已是最新版本 <strong>v${esc(PLUGIN_VERSION)}</strong>${remote}。</span>`;
+    }
+    if (status === 'available') {
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-circle-up" aria-hidden="true"></i></span>'
+            + `<span class="stfs-update-text">发现新版本 <strong>v${esc(state.latest)}</strong>（当前 v${esc(PLUGIN_VERSION)}）。</span>`
+            + `<a class="stfs-update-link" href="${PLUGIN_REPO_URL}" target="_blank" rel="noopener noreferrer">前往 GitHub 更新 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+            + '<span class="stfs-update-note">检查只读取远端版本，不会自动安装。请在酒馆的扩展管理中更新插件，然后刷新页面。</span>';
+    }
+    if (status === 'error') {
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></span>'
+            + `<span class="stfs-update-text">检查更新失败：${esc(state.error || '未知错误')}</span>`
+            + '<button class="stfs-mini" type="button" data-stfs="check-update">重试</button>';
+    }
+    return '';
+}
+
+/** 把检查状态同步到版本按钮与标题下方的结果条 */
+function renderUpdateUi() {
+    if (!modalRoot) return;
+    const state = updateCheckState;
+    const btn = modalRoot.querySelector('#stfs_check_update');
+    if (btn) {
+        const labels = { idle: '检查更新', checking: '检查中…', latest: '已是最新', available: '有新版本', error: '重试检查' };
+        const label = labels[state.status] || labels.idle;
+        btn.classList.toggle('is-checking', state.status === 'checking');
+        btn.classList.toggle('is-latest', state.status === 'latest');
+        btn.classList.toggle('has-update', state.status === 'available');
+        btn.classList.toggle('is-error', state.status === 'error');
+        btn.disabled = state.status === 'checking';
+        const action = btn.querySelector('#stfs_update_action');
+        if (action) action.textContent = label;
+        btn.title = state.status === 'available' ? `发现新版本 v${state.latest}，点击重新检查`
+            : state.status === 'latest' ? `当前已是最新版本 v${PLUGIN_VERSION}，点击重新检查`
+                : state.status === 'checking' ? '正在检查 GitHub 上的最新版本…'
+                    : state.status === 'error' ? '上次检查失败，点击重试'
+                        : '点击检查 GitHub 上是否有新版本（只检查，不自动安装）';
+        btn.setAttribute('aria-label', `懒人古法总结 v${PLUGIN_VERSION}：${label}`);
+    }
+    const panel = modalRoot.querySelector('#stfs_update_panel');
+    if (!panel) return;
+    if (state.status === 'idle') {
+        panel.hidden = true;
+        panel.className = 'stfs-update-panel';
+        panel.innerHTML = '';
+        return;
+    }
+    panel.hidden = false;
+    panel.className = `stfs-update-panel is-${state.status}`;
+    panel.innerHTML = buildUpdatePanelHtml(state);
+}
+
+/** 点击版本号：查询 GitHub 上的最新版本，只提示、不自动下载或安装 */
+async function checkForUpdates() {
+    if (updateCheckState.status === 'checking') return;
+    updateCheckState = { status: 'checking', latest: '', error: '' };
+    renderUpdateUi();
+    try {
+        const latest = await fetchLatestPluginVersion();
+        const newer = comparePluginVersions(latest, PLUGIN_VERSION) > 0;
+        updateCheckState = { status: newer ? 'available' : 'latest', latest, error: '' };
+        if (newer) toastr?.success?.(`发现懒人古法总结新版本 v${latest}（当前 v${PLUGIN_VERSION}）`);
+        else toastr?.info?.(`懒人古法总结已是最新版本 v${PLUGIN_VERSION}`);
+    } catch (err) {
+        const msg = String(err?.message || err || '未知错误');
+        updateCheckState = { status: 'error', latest: '', error: msg };
+        toastr?.warning?.(`检查更新失败：${msg}`);
+    }
+    renderUpdateUi();
+}
+
 function ensureModal() {
     if (modalRoot) return modalRoot;
     const overlay = document.createElement('div');
@@ -2578,6 +2775,7 @@ function ensureModal() {
     modalRoot = overlay;
     bindModalEvents(overlay);
     applyTheme();
+    renderUpdateUi();
     return overlay;
 }
 
@@ -3603,6 +3801,7 @@ function bindModalEvents(root) {
         if (d) {
             const a = d.dataset.stfs;
             if (a === 'close') closeModal();
+            else if (a === 'check-update') void checkForUpdates();
             else if (a === 'fill-missing') fillMissing();
             else if (a === 'resync' || a === 'resync2') void doResync(true);
             else if (a === 'merge-selected') mergeSelected();
