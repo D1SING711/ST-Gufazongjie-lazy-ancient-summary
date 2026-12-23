@@ -1,5 +1,5 @@
 // @ts-nocheck
-// 懒人古法总结 v1.11.0（完全独立、无任何其它扩展依赖）
+// 懒人古法总结 v1.12.0（完全独立、无任何其它扩展依赖）
 //
 // 功能：
 //  - 摘要按楼层独立：每层 AI 回复可生成一条摘要（以楼层号标识，如 #28），保存在「摘要库存」
@@ -16,12 +16,14 @@ const MAX_TRANSCRIPT_CHARS = 60000;
 const LAUNCHER_ID = 'stfs_launcher';
 const DRAWER_HOST_ID = 'stfs-settings-host';
 const OVERLAY_ID = 'stfs_overlay';
-const PLUGIN_VERSION = '1.11.0'; // 发布时与 manifest.json 的 version 保持一致
+const PLUGIN_VERSION = '1.12.0'; // 发布时与 manifest.json 的 version 保持一致
 const PLUGIN_REPO = 'D1SING711/ST-Gufazongjie-lazy-ancient-summary';
 const PLUGIN_REPO_URL = `https://github.com/${PLUGIN_REPO}`;
 const UPDATE_MANIFEST_API_URL = `https://api.github.com/repos/${PLUGIN_REPO}/contents/manifest.json?ref=main`;
 const UPDATE_MANIFEST_RAW_URL = `https://raw.githubusercontent.com/${PLUGIN_REPO}/main/manifest.json`;
 const UPDATE_CHECK_TIMEOUT_MS = 12000;
+const DEFAULT_MAX_TOKENS = 30000;
+const DEFAULT_TEMPERATURE = 1;
 
 const log = (...a) => console.log('[古法摘要]', ...a);
 const warn = (...a) => console.warn('[古法摘要]', ...a);
@@ -184,8 +186,10 @@ function applyRangeStyle(id) {
 /* ---------- 正文时间锚点：自动注册「仅显示」隐藏正则（酒馆「正则」扩展） ---------- */
 const ANCHOR_REGEX_ID = 'lazy-gufa-anchor-hide';
 const ANCHOR_REGEX_NAME = '懒人古法总结 · 隐藏正文时间锚点标签（仅显示）';
-// 用户给的正则模式 + 额外吞掉标签后的空白/换行（避免隐藏后留下空行）
-const ANCHOR_HIDE_FIND_REGEX = '/<bbs_start\\b[^>\\r\\n]*>[^<\\r\\n]*<\\/bbs_start>[ \\t]*\\r?\\n?|<bbs_end\\b[^>\\r\\n]*>[^<\\r\\n]*<\\/bbs_end>[ \\t]*\\r?\\n?/gi';
+// 时间锚点标签名：time_* 为新格式；bbs_* 为旧版格式（旧聊天 / 旧自定义提示词继续兼容）
+const TIME_ANCHOR_TAG_NAMES = ['time_start', 'time_end', 'bbs_start', 'bbs_end'];
+// 酒馆正则脚本使用的 findRegex（/.../gi 字符串）：隐藏新、旧两套锚点标签，并吞掉标签后的空白/换行
+const ANCHOR_HIDE_FIND_REGEX = /<time_start\b[^>\r\n]*>[^<\r\n]*<\/time_start>[ \t]*\r?\n?|<time_end\b[^>\r\n]*>[^<\r\n]*<\/time_end>[ \t]*\r?\n?|<bbs_start\b[^>\r\n]*>[^<\r\n]*<\/bbs_start>[ \t]*\r?\n?|<bbs_end\b[^>\r\n]*>[^<\r\n]*<\/bbs_end>[ \t]*\r?\n?/gi.toString();
 
 function makeAnchorRegexScript() {
     return {
@@ -218,6 +222,10 @@ function syncAnchorRegexScript(rerender = false) {
             if (!list) { list = es.regex = []; changed = true; }
             const found = list.find(x => x && (x.id === ANCHOR_REGEX_ID || x.scriptName === ANCHOR_REGEX_NAME));
             if (!found) { list.push(makeAnchorRegexScript()); changed = true; }
+            else if (found.findRegex !== ANCHOR_HIDE_FIND_REGEX) {
+                found.findRegex = ANCHOR_HIDE_FIND_REGEX; // 旧版 bbs_ 正则升级为兼容 time_* + 旧 bbs_ 的新正则
+                changed = true;
+            }
         } else if (list) {
             const next = list.filter(x => !(x && (x.id === ANCHOR_REGEX_ID || x.scriptName === ANCHOR_REGEX_NAME)));
             if (next.length !== list.length) { es.regex = next; changed = true; }
@@ -280,22 +288,26 @@ const RANGE_TIMELINE_REQUIREMENT = [
 
 // 「正文时间锚点」：开启后作为系统消息发给【正文生成】（不是摘要 API），要求 AI 在回复首尾输出时间标签
 const TIME_ANCHOR_KEY = 'st_floor_time_anchor';
-const DEFAULT_TIME_ANCHOR_PROMPT = [
-    '【时间锚点要求(系统强制)】',
-    '在你每次输出正文的最前面和最后面，各放一个时间标签，标明这段剧情的开始时刻与结束时刻：',
-    '',
-    '<bbs_start>时间</bbs_start>',
-    '（正文……）',
-    '<bbs_end>时间</bbs_end>',
-    '',
-    '规则：',
-    '- 时间要具体、可明确定位，风格与正文世界观一致：现代题材用数字日期时间（如 1988/9/29 21:30）；古风/奇幻题材用相应的纪年与时辰（如 庆历四年暮春·辰时三刻）。重点是「能定位到某一刻」，不强求阿拉伯数字。',
-    '- 禁止“稍后”“不久”“某天”“同一天”等无法定位到具体时刻的模糊说法。',
-    '- 以上一段的结束时间为基准，结合本段剧情合理推进（对话约几分钟、用餐约一小时、过夜跨到次日等）。',
-    '- 若这是故事开篇、此前没有任何已知时间，请你自行设定一个符合本世界观的具体起始时刻，之后以此为基准推进——这是为记忆系统建立时间锚点所必需的合理设定，不算编造；但绝不能用“某天”这类无法定位的占位词敷衍。',
-    '- 标签只各出现一次，分别紧贴正文最前与最后；标签内只有时间，不要写别的。',
-    '- 这两个标签是给记忆系统读取的锚点，请务必每次都输出。',
-].join('\n');
+function buildTimeAnchorPromptText(startTag, endTag) {
+    return [
+        '【时间锚点要求(系统强制)】',
+        '在你每次输出正文的最前面和最后面，各放一个时间标签，标明这段剧情的开始时刻与结束时刻：',
+        '',
+        `<${startTag}>时间</${startTag}>`,
+        '（正文……）',
+        `<${endTag}>时间</${endTag}>`,
+        '',
+        '规则：',
+        '- 时间要具体、可明确定位，风格与正文世界观一致：现代题材用数字日期时间（如 1988/9/29 21:30）；古风/奇幻题材用相应的纪年与时辰（如 庆历四年暮春·辰时三刻）。重点是「能定位到某一刻」，不强求阿拉伯数字。',
+        '- 禁止“稍后”“不久”“某天”“同一天”等无法定位到具体时刻的模糊说法。',
+        '- 以上一段的结束时间为基准，结合本段剧情合理推进（对话约几分钟、用餐约一小时、过夜跨到次日等）。',
+        '- 若这是故事开篇、此前没有任何已知时间，请你自行设定一个符合本世界观的具体起始时刻，之后以此为基准推进——这是为记忆系统建立时间锚点所必需的合理设定，不算编造；但绝不能用“某天”这类无法定位的占位词敷衍。',
+        '- 标签只各出现一次，分别紧贴正文最前与最后；标签内只有时间，不要写别的。',
+        '- 这两个标签是给记忆系统读取的锚点，请务必每次都输出。',
+    ].join('\n');
+}
+const DEFAULT_TIME_ANCHOR_PROMPT = buildTimeAnchorPromptText('time_start', 'time_end');
+const LEGACY_TIME_ANCHOR_PROMPT = buildTimeAnchorPromptText('bbs_start', 'bbs_end');
 
 /* ------------------------------------------------------------------ */
 /* 运行状态                                                            */
@@ -321,7 +333,8 @@ let chatEpoch = 0;                // 聊天切换代数：每次切聊天 +1，�
 let summarySearch = '';           // 摘要搜索关键词
 let summaryFilter = 'all';        // 摘要筛选：all | stale | failed | manual | uninjected
 let undoSnapshot = null;          // 上一次可撤销操作的快照（内存级；切换聊天即清除）
-let updateCheckState = { status: 'idle', latest: '', error: '' }; // idle | checking | latest | available | error
+let updateCheckState = { status: 'idle', latest: '', error: '' }; // idle | checking | latest | available | error | updating | updated | update-error
+let installedPluginExtensionCache = null; // 酒馆扩展管理器里与当前插件匹配的安装（discover + manifest 核验后缓存）
 
 /**
  * 重新调用 window.SillyTavern.getContext() 取最新上下文。
@@ -364,8 +377,8 @@ function settings() {
         include_first: false,   // 保护第 0 楼（角色问候语）不折叠（默认否）
         auto_floor: true,       // 发送新消息时自动总结上一楼 AI 回复（重新生成 / 继续生成不触发）
         timeline: true,         // 摘要附带时间线（剧情内时间标注 + 楼层发送时间）
-        time_anchor: false,     // 正文时间锚点：给正文生成发系统消息，要求 AI 在回复首尾输出 <bbs_start>/<bbs_end> 时间标签（需 timeline 开启）
-        anchor_regex_hide: true, // 自动在酒馆「正则」里注册一条仅显示（markdownOnly）的全局脚本，隐藏正文里的 <bbs_start>/<bbs_end> 标签
+        time_anchor: true,      // 正文时间锚点：给正文生成发系统消息，要求 AI 在回复首尾输出 <time_start>/<time_end> 时间标签（需 timeline 开启；默认开）
+        anchor_regex_hide: true, // 自动在酒馆「正则」里注册一条仅显示（markdownOnly）的全局脚本，隐藏正文里的 <time_start>/<time_end> 标签（兼容旧 <bbs_start>/<bbs_end>）
         api_mode: 'main',       // main | custom
         api_channel: 'openai',  // openai | claude | custom
         api_url: '',
@@ -373,25 +386,25 @@ function settings() {
         api_model: '',
         api_profiles: [],       // 已保存的副 API 配置：[{id,name,channel,url,key,model}]
         active_api_profile: '', // 当前选中的已保存配置 id
-        max_tokens: 800,
-        temperature: 0.6,
+        max_tokens: DEFAULT_MAX_TOKENS, // 默认 30000（部分本地模型在过小输出上限下会失败）
+        temperature: DEFAULT_TEMPERATURE, // 默认 1
         api_timeout_sec: 180,   // 单次摘要 API 请求等待上限（秒）；超时直接算失败
         prompt: '',             // 每层摘要提示词，空 = 使用默认
         merge_prompt: '',       // 合并总结提示词，空 = 使用默认
         range_prompt: '',       // 按范围直接总结原文的提示词，空 = 使用默认
         timeline_prompt: '',    // 时间线提示词（timeline 开启时追加），空 = 使用默认
         time_anchor_prompt: '', // 正文时间锚点提示词（time_anchor 开启时作为系统消息发给正文 API），空 = 使用默认
-        maint_remind: true,     // 批量维护：摘要库存覆盖的 AI 消息数达到阈值时提醒合并
+        maint_remind: false,    // 批量维护：摘要库存覆盖的 AI 消息数达到阈值时提醒合并（默认关）
         maint_threshold: 30,    // 合并提醒阈值（AI 消息数）
-        inject_warn: true,      // 注入体量预警：摘要注入 tokens 占上下文上限的比例超过阈值时提醒
+        inject_warn: false,     // 注入体量预警：摘要注入 tokens 占上下文上限的比例超过阈值时提醒（默认关）
         inject_warn_pct: 50,    // 注入体量预警阈值（%）
-        use_context: true,      // 摘要时读取当前上下文（已注入摘要 + 保留窗口内未隐藏楼层原文），默认开
+        use_context: false,     // 摘要时读取当前上下文（已注入摘要 + 保留窗口内未隐藏楼层原文），默认关
         use_world_info: false,  // 摘要时读取世界书（getWorldInfoPrompt 扫描命中条目，附在摘要请求里）
         inject_prefix: DEFAULT_INJECT_PREFIX,  // 注入前缀，可用 {from} {to} {count}
         inject_suffix: DEFAULT_INJECT_SUFFIX,  // 注入结尾，可用 {from} {to} {count}
         theme: 'default',       // 界面风格：default | sakura | ocean | forest | amber | mono
         entry_points: { launcher: true, floating: false, drawer: true, menu: true }, // 打开位置
-        defaults_rev: 3,        // 默认值迁移版本（内部用）
+        defaults_rev: 5,        // 默认值迁移版本（内部用）
     };
     // v1.4 默认值调整：先记下旧版本（旧配置没有 defaults_rev 字段 → 0），再补默认值
     const prevDefaultsRev = Number(s.defaults_rev) || 0;
@@ -403,13 +416,31 @@ function settings() {
     if (prevDefaultsRev < 2) {
         if (Number(s.depth) === 2) s.depth = 9999;
         if (s.include_first === true) s.include_first = false;
-        if (s.use_context === false) s.use_context = true;
         s.defaults_rev = 2;
     }
     // 原文范围总结的默认字数由旧的 800 调到 1500：只迁移一次旧默认文本，不碰自定义 / 新增的 800 档位
     if (prevDefaultsRev < 3) {
         if (String(s.range_prompt || '').trim() === buildRangePrompt(800).trim()) s.range_prompt = '';
         s.defaults_rev = 3;
+    }
+    // 正文时间锚点改名：旧默认提示词改为新默认；自定义提示词里的旧标签名一并迁移（旧聊天里的旧标签仍由解析/正则兼容）
+    if (prevDefaultsRev < 4) {
+        const savedAnchorPrompt = String(s.time_anchor_prompt || '');
+        if (savedAnchorPrompt.trim() === LEGACY_TIME_ANCHOR_PROMPT.trim()) s.time_anchor_prompt = '';
+        else if (/bbs_(?:start|end)/i.test(savedAnchorPrompt)) {
+            s.time_anchor_prompt = savedAnchorPrompt.replace(/bbs_(start|end)/gi, (_m, kind) => `time_${kind.toLowerCase()}`);
+        }
+        s.defaults_rev = 4;
+    }
+    // v1.12.0 默认参数按实测调整：仅迁移仍是旧默认的值，迁移后用户可自由改回
+    if (prevDefaultsRev < 5) {
+        if (s.time_anchor === false) s.time_anchor = true;
+        if (s.use_context === true) s.use_context = false;
+        if (s.inject_warn === true) s.inject_warn = false;
+        if (s.maint_remind === true) s.maint_remind = false;
+        if (Number(s.max_tokens) === 800) s.max_tokens = DEFAULT_MAX_TOKENS;
+        if (Number(s.temperature) === 0.6) s.temperature = DEFAULT_TEMPERATURE;
+        s.defaults_rev = 5;
     }
     if (!s.entry_points || typeof s.entry_points !== 'object') s.entry_points = { ...defaults.entry_points };
     else for (const k of Object.keys(defaults.entry_points)) {
@@ -986,13 +1017,30 @@ async function fetchWithTimeout(url, options) {
     }
 }
 
+/** 摘要请求的最大输出 tokens（默认 30000；无效值回退默认） */
+function configuredSummaryMaxTokens(s) {
+    const raw = s?.max_tokens;
+    if (raw === undefined || raw === null || raw === '') return DEFAULT_MAX_TOKENS;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.max(64, Math.floor(n)) : DEFAULT_MAX_TOKENS;
+}
+
+/** 摘要请求的温度（默认 1；允许显式设为 0，不会因为 0 是假值而回退） */
+function configuredSummaryTemperature(s, max = 2) {
+    const raw = s?.temperature;
+    if (raw === undefined || raw === null || raw === '') return Math.min(max, DEFAULT_TEMPERATURE);
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.min(max, Math.max(0, n)) : Math.min(max, DEFAULT_TEMPERATURE);
+}
+
 /** 直调酒馆后端 /api/backends/chat-completions/generate（自带 base-url + key，与主连接无关） */
 async function viaCustomBackend(messages) {
     const s = settings();
     const url = '/api/backends/chat-completions/generate';
     const headers = ctx.getRequestHeaders();
     const model = String(s.api_model || '').trim();
-    const maxTokens = Math.max(64, Number(s.max_tokens) || 800);
+    const maxTokens = configuredSummaryMaxTokens(s);
+    const temperature = configuredSummaryTemperature(s);
 
     let body;
     if (s.api_channel === 'claude') {
@@ -1003,7 +1051,7 @@ async function viaCustomBackend(messages) {
             model,
             messages,
             max_tokens: maxTokens,
-            temperature: Math.min(1, Number(s.temperature) || 0.6),
+            temperature: configuredSummaryTemperature(s, 1),
             stream: false,
         };
     } else if (s.api_channel === 'custom') {
@@ -1013,7 +1061,7 @@ async function viaCustomBackend(messages) {
             // custom 源的服务器默认 Authorization 排在自定义头之前，靠这里覆盖注入密钥
             // （内容为 JSON 字符串 —— YAML 是 JSON 超集，解析失败会被服务端静默忽略）
             custom_include_headers: JSON.stringify({ Authorization: `Bearer ${s.api_key || ''}` }),
-            custom_include_body: JSON.stringify({ temperature: Number(s.temperature) || 0.6, max_tokens: maxTokens }),
+            custom_include_body: JSON.stringify({ temperature, max_tokens: maxTokens }),
             model,
             messages,
             stream: false,
@@ -1025,7 +1073,7 @@ async function viaCustomBackend(messages) {
             proxy_password: s.api_key || '',
             model,
             messages,
-            temperature: Number(s.temperature) || 0.6,
+            temperature,
             max_tokens: maxTokens,
             stream: false,
         };
@@ -1048,7 +1096,7 @@ async function viaMain(messages) {
     const user = messages.filter(m => m.role !== 'system').map(m => m.content).join('\n\n');
     const params = { prompt: user };
     if (sys) params.systemPrompt = sys;
-    if (Number(settings().max_tokens) > 0) params.responseLength = Number(settings().max_tokens);
+    params.responseLength = configuredSummaryMaxTokens(settings());
     const out = await withTimeout(ctx.generateRaw(params), '主 API ');
     const text = String(out ?? '').trim();
     if (!text) throw new Error('主 API 未返回文本内容');
@@ -1111,25 +1159,33 @@ function cleanForPrompt(text) {
 }
 
 /**
- * 正文时间锚点：从消息原文里解析 <bbs_start>…</bbs_start> / <bbs_end>…</bbs_end> 标签。
+ * 正文时间锚点：从消息原文里解析 <time_start>…</time_start> / <time_end>…</time_end> 标签；
+ * 同时兼容旧聊天的 <bbs_start>…</bbs_start> / <bbs_end>…</bbs_end>（同一封消息优先新标签）。
  * 返回 { start, end }（有任一个就返回，缺的用另一个补）；没有锚点返回 null。
  */
 function extractTimeAnchors(text) {
     const src = String(text ?? '');
-    const sm = src.match(/<bbs_start>\s*([^<]{0,120}?)\s*<\/bbs_start>/i);
-    const em = src.match(/<bbs_end>\s*([^<]{0,120}?)\s*<\/bbs_end>/i);
-    const start = sm ? sm[1].trim() : '';
-    const end = em ? em[1].trim() : '';
+    const pick = (kind) => {
+        for (const prefix of ['time', 'bbs']) {
+            const m = src.match(new RegExp(`<${prefix}_${kind}(?:\\s[^>]*)?>\\s*([^<]{0,120}?)\\s*<\\/${prefix}_${kind}>`, 'i'));
+            if (m) return m[1].trim();
+        }
+        return '';
+    };
+    const start = pick('start');
+    const end = pick('end');
     if (!start && !end) return null;
     return { start: start || end, end: end || start };
 }
 
-/** 去掉正文里的时间锚点标签（连标签内的时间文字一起），避免它们被抄进摘要 */
+/** 去掉正文里的时间锚点标签（新 time_* 与旧 bbs_* 都去掉，连同标签内的时间文字），避免它们被抄进摘要 */
 function stripTimeAnchorTags(text) {
-    return String(text ?? '')
-        .replace(/<bbs_start>[\s\S]*?<\/bbs_start>/gi, '')
-        .replace(/<bbs_end>[\s\S]*?<\/bbs_end>/gi, '')
-        .replace(/<\/?bbs_(?:start|end)>/gi, '')
+    let t = String(text ?? '');
+    for (const tag of TIME_ANCHOR_TAG_NAMES) {
+        t = t.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'), '');
+    }
+    return t
+        .replace(/<\/?(?:time|bbs)_(?:start|end)\b[^>]*>/gi, '')
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
@@ -1192,12 +1248,12 @@ function buildFloorUserContent(floor) {
         const ptxt = cleanForPrompt(stripTimeAnchorTags(mesText(prev))).slice(0, 600);
         if (ptxt) parts.push(`【上一层（#${floor - 1}，用户消息）· 仅作理解参考，不必写进摘要】\n${ptxt}`);
     }
-    // 正文时间锚点 → 摘要时间联动：本楼正文首尾的 <bbs_start>/<bbs_end> 标签时间，直接作为摘要的【剧情时间】
+    // 正文时间锚点 → 摘要时间联动：本楼正文首尾的 <time_start>/<time_end> 标签时间，直接作为摘要的【剧情时间】
     if (s.timeline) {
         const anchor = extractTimeAnchors(mesText(chat[floor]));
         if (anchor) {
             const span = anchor.start === anchor.end ? anchor.start : `${anchor.start} - ${anchor.end}`;
-            parts.push(`【本楼时间锚点（来自正文首尾的 <bbs_start>/<bbs_end> 标签，比正文里的描述更准确）】\n时间：${span}\n写摘要开头的【剧情时间】时请直接采用这个时间（写成【${span}】），不要另行猜测。`);
+            parts.push(`【本楼时间锚点（来自正文首尾的 <time_start>/<time_end> 标签，比正文里的描述更准确）】\n时间：${span}\n写摘要开头的【剧情时间】时请直接采用这个时间（写成【${span}】），不要另行猜测。`);
         }
     }
     parts.push(`【第 ${floor} 楼原文（需要总结的内容）】\n${cleanForPrompt(stripTimeAnchorTags(mesText(chat[floor])))}`);
@@ -1215,7 +1271,7 @@ function buildRangeUserContent(from, to, info = buildTranscriptInfo(from, to)) {
             if (a) lines.push(`#${i}: ${a.start === a.end ? a.start : `${a.start} → ${a.end}`}`);
         }
         if (lines.length) {
-            content += `\n\n【本段各楼时间锚点（来自正文首尾的 <bbs_start>/<bbs_end> 标签，优先以此为准）】\n${lines.join('\n')}\n合并后的摘要开头请使用其中的最早时间到最晚时间作为【剧情时间】，不要另行猜测。`;
+            content += `\n\n【本段各楼时间锚点（来自正文首尾的 <time_start>/<time_end> 标签，优先以此为准）】\n${lines.join('\n')}\n合并后的摘要开头请使用其中的最早时间到最晚时间作为【剧情时间】，不要另行猜测。`;
         }
     }
     return content;
@@ -2590,8 +2646,8 @@ const MODAL_HTML = `
             <label class="stfs-check"><input id="stfs_s_first" type="checkbox" /> <span>保护第 0 楼（问候语不折叠）</span></label>
             <label class="stfs-check"><input id="stfs_s_auto_floor" type="checkbox" /> <span>发送前自动总结上一楼 AI 回复</span></label>
             <label class="stfs-check"><input id="stfs_s_timeline" type="checkbox" /> <span>摘要附带时间线（剧情内时间写在摘要开头）</span></label>
-            <label class="stfs-check" id="stfs_time_anchor_wrap" title="给正文生成发一条系统消息：要求 AI 在每次回复正首尾输出 bbs_start / bbs_end 时间标签"><input id="stfs_s_time_anchor" type="checkbox" /> <span>正文时间锚点（给正文 API 发系统消息：回复首尾加 &lt;bbs_start&gt;/&lt;bbs_end&gt; 时间标签）</span></label>
-            <label class="stfs-check" id="stfs_anchor_regex_wrap" title="在酒馆「正则」里注册一条全局脚本（仅显示，markdownOnly）：把正文里的 <bbs_start>/<bbs_end> 时间标签藏起来"><input id="stfs_s_anchor_regex_hide" type="checkbox" /> <span>用正则隐藏正文里的时间锚点标签（自动注册到酒馆「正则」；仅显示、不改提示词）</span></label>
+            <label class="stfs-check" id="stfs_time_anchor_wrap" title="给正文生成发一条系统消息：要求 AI 在每次回复正首尾输出 time_start / time_end 时间标签"><input id="stfs_s_time_anchor" type="checkbox" /> <span>正文时间锚点（给正文 API 发系统消息：回复首尾加 &lt;time_start&gt;/&lt;time_end&gt; 时间标签）</span></label>
+            <label class="stfs-check" id="stfs_anchor_regex_wrap" title="在酒馆「正则」里注册一条全局脚本（仅显示，markdownOnly）：隐藏正文里的 time_start / time_end 时间标签（旧 bbs_ 标签也兼容）"><input id="stfs_s_anchor_regex_hide" type="checkbox" /> <span>用正则隐藏正文里的时间锚点标签（自动注册到酒馆「正则」；仅显示、不改提示词）</span></label>
             <label class="stfs-check"><input id="stfs_s_use_context" type="checkbox" /> <span>摘要时读取当前上下文（已注入摘要 + 保留窗口）</span></label>
             <label class="stfs-check"><input id="stfs_s_use_world_info" type="checkbox" /> <span>摘要时读取世界书（World Info）</span></label>
             <label class="stfs-check"><input id="stfs_s_scan" type="checkbox" /> <span>摘要参与世界书扫描</span></label>
@@ -2731,7 +2787,7 @@ const MODAL_HTML = `
                 <div class="stfs-toolbar">
                     <button id="stfs_s_reset_time_anchor_prompt" class="stfs-btn" type="button"><i class="fa-solid fa-rotate-left"></i> 恢复默认正文时间锚点提示词</button>
                 </div>
-                <p class="stfs-help">默认要求：AI 每次输出正文时在最前 / 最后各放一个 &lt;bbs_start&gt;时间&lt;/bbs_start&gt; / &lt;bbs_end&gt;时间&lt;/bbs_end&gt; 时间标签（给记忆系统读取的时间锚点）。该消息只注入正文生成（setExtensionPrompt，独立 key，system 角色，深度 0），不会发给摘要 API。</p>
+                <p class="stfs-help">默认要求：AI 每次输出正文时在最前 / 最后各放一个 &lt;time_start&gt;时间&lt;/time_start&gt; / &lt;time_end&gt;时间&lt;/time_end&gt; 时间标签（给记忆系统读取的时间锚点）。该消息只注入正文生成（setExtensionPrompt，独立 key，system 角色，深度 0），不会发给摘要 API。旧版 bbs_ 标签仍可识别。</p>
             </div>
         </details>
 
@@ -2951,6 +3007,158 @@ async function fetchLatestPluginVersion() {
     }
 }
 
+/* ---------- 界面内更新：调用酒馆官方扩展管理接口（与扩展管理器的 Update 按钮相同） ---------- */
+
+/** 把常见的 GitHub 远程地址规范化，用于核对待更新的扩展确实是本插件仓库 */
+function normalizeGithubRepoUrl(raw) {
+    let s = String(raw ?? '').trim();
+    if (!s) return '';
+    s = s.replace(/^git@github\.com:/i, 'https://github.com/')
+        .replace(/^ssh:\/\/git@github\.com\//i, 'https://github.com/')
+        .replace(/^git:\/\/github\.com\//i, 'https://github.com/');
+    try {
+        const u = new URL(s);
+        if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'github.com') return '';
+        return `${u.origin}${u.pathname}`.replace(/\/+$/g, '').replace(/\.git$/i, '').toLowerCase();
+    } catch { return ''; }
+}
+
+function isPluginRepositoryUrl(raw) {
+    return !!normalizeGithubRepoUrl(raw) && normalizeGithubRepoUrl(raw) === normalizeGithubRepoUrl(PLUGIN_REPO_URL);
+}
+
+/** 酒馆扩展管理接口的非 2xx 响应 → 可操作的中文错误 */
+async function extensionApiErrorText(response) {
+    let raw = '';
+    try { raw = String(await response.text() || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); } catch { /* noop */ }
+    if (response.status === 403) return '酒馆账号没有更新这个扩展的权限（全局扩展需要管理员）。请到扩展管理器更新，或使用 GitHub。';
+    if (response.status === 404) return '酒馆未找到可更新的扩展或扩展更新接口（HTTP 404）。请到扩展管理器更新，或使用 GitHub。';
+    if (/not a git repository/i.test(raw)) return '当前安装不是 Git 仓库，无法在界面内直接更新。请到扩展管理器重新安装，或前往 GitHub 更新。';
+    if (/local changes|would be overwritten|conflict/i.test(raw)) return '本地修改或 Git 冲突阻止了更新。请先处理冲突，或到扩展管理器 / GitHub 手动更新。';
+    if (response.status >= 500) {
+        const detail = raw && !/^internal server error/i.test(raw) ? `：${raw.slice(0, 160)}` : '。可能是安装方式不受支持、本地有未提交修改、或无法连接 GitHub。';
+        return `酒馆后端更新失败（HTTP ${response.status}）${detail}`;
+    }
+    return raw ? raw.slice(0, 200) : `酒馆扩展管理接口返回 HTTP ${response.status}`;
+}
+
+/** 和酒馆扩展管理器一样：/api/extensions/discover → 逐项读取 manifest → 找出正在运行的「懒人古法总结」 */
+async function findInstalledPluginExtension() {
+    if (installedPluginExtensionCache) return installedPluginExtensionCache;
+    let res;
+    try { res = await fetch('/api/extensions/discover', { cache: 'no-store' }); }
+    catch { throw new Error('无法连接酒馆扩展管理接口，请确认酒馆服务正常后重试，或使用 GitHub 更新。'); }
+    if (!res.ok) throw new Error(await extensionApiErrorText(res));
+    let list;
+    try { list = await res.json(); } catch { throw new Error('酒馆扩展列表返回格式异常。'); }
+    if (!Array.isArray(list)) throw new Error('酒馆扩展列表返回格式异常。');
+
+    const matches = [];
+    for (const item of list) {
+        if (!item || !['local', 'global'].includes(item.type) || typeof item.name !== 'string') continue;
+        try {
+            const mres = await fetch(`/scripts/extensions/${item.name}/manifest.json`, { cache: 'no-store' });
+            if (!mres.ok) continue;
+            const manifest = await mres.json();
+            if (manifest?.display_name === '懒人古法总结'
+                && manifest?.js === 'index.js'
+                && manifest?.generate_interceptor === 'stFloorSummaryInterceptor') {
+                matches.push({
+                    name: item.name,
+                    type: item.type,
+                    apiName: item.name.replace(/^third-party\//, ''),
+                    manifest,
+                });
+            }
+        } catch { /* 跳过读不到的扩展，继续找本插件 */ }
+    }
+    if (!matches.length) {
+        throw new Error('没有在酒馆扩展列表里找到本插件的 Git 安装。手动复制安装的扩展无法在界面内自动更新；请用扩展管理器重新安装，或前往 GitHub 更新。');
+    }
+    if (matches.length > 1) {
+        throw new Error('找到多个同名的本插件安装，无法确定当前运行的是哪一个。请到酒馆扩展管理器更新，或前往 GitHub。');
+    }
+    installedPluginExtensionCache = matches[0];
+    return matches[0];
+}
+
+/** 通过酒馆官方 POST 扩展接口请求（带酒馆的 CSRF / 鉴权请求头） */
+async function postExtensionManager(apiPath, payload) {
+    refreshCtx();
+    const headers = { ...(ctx?.getRequestHeaders?.() || {}) };
+    if (!Object.keys(headers).some(k => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json';
+    try {
+        return await fetch(apiPath, { method: 'POST', headers, body: JSON.stringify(payload) });
+    } catch {
+        throw new Error('无法连接酒馆的扩展更新接口，请确认酒馆服务正常后重试。');
+    }
+}
+
+/**
+ * 界面内更新：确认 → 用 /api/extensions/version 核验是 Git 安装且 origin 是本插件仓库
+ * → POST /api/extensions/update（酒馆执行 git pull）→ 提示刷新页面。
+ * 只有用户点击「立即更新」并再次确认后才执行；不会更改聊天或插件设置。
+ */
+async function updatePluginInPlace() {
+    const state = updateCheckState;
+    if (!['available', 'update-error'].includes(state.status)) return;
+    if (busy) { toastr?.warning?.('摘要任务正在进行，请等它完成后再更新插件。'); return; }
+    const ok = window.confirm(
+        `确认更新「懒人古法总结」${state.latest ? `到 v${state.latest}` : ''}？\n` +
+        '将通过酒馆官方扩展更新接口（git pull）更新当前安装的插件文件。\n' +
+        '更新完成后需要刷新页面才会生效；请先保存正在编辑的内容。不会改动聊天记录或插件设置。'
+    );
+    if (!ok) return;
+    const latest = state.latest || '';
+    updateCheckState = { status: 'updating', latest, error: '', commit: '', upToDate: false };
+    renderUpdateUi();
+    try {
+        const target = await findInstalledPluginExtension();
+        const payload = { extensionName: target.apiName, global: target.type === 'global' };
+
+        // 先核对：确实是 Git 安装，且远程 origin 是 D1SING711/ST-Gufazongjie-lazy-ancient-summary
+        const infoRes = await postExtensionManager('/api/extensions/version', payload);
+        if (!infoRes.ok) throw new Error(await extensionApiErrorText(infoRes));
+        let info;
+        try { info = await infoRes.json(); } catch { throw new Error('酒馆扩展版本接口返回格式异常。'); }
+        if (!info || typeof info !== 'object') throw new Error('酒馆扩展版本接口返回格式异常。');
+        if (!info.currentCommitHash) {
+            throw new Error('当前安装不是 Git 仓库，无法在界面内直接更新。请到扩展管理器重新安装，或前往 GitHub 手动更新。');
+        }
+        if (!isPluginRepositoryUrl(info.remoteUrl)) {
+            throw new Error('当前安装的 Git 远程地址不是本插件仓库，已停止界面内更新。请到扩展管理器确认安装来源。');
+        }
+
+        const res = await postExtensionManager('/api/extensions/update', payload);
+        if (!res.ok) throw new Error(await extensionApiErrorText(res));
+        let data;
+        try { data = await res.json(); } catch { throw new Error('酒馆扩展更新接口返回格式异常。'); }
+        if (!data || typeof data.isUpToDate !== 'boolean') throw new Error('酒馆扩展更新接口返回格式异常。');
+        if (data.remoteUrl && !isPluginRepositoryUrl(data.remoteUrl)) {
+            throw new Error('更新后返回的 Git 远程地址与本插件仓库不一致，请到扩展管理器检查安装。');
+        }
+        updateCheckState = {
+            status: 'updated', latest, error: '',
+            commit: String(data.shortCommitHash || ''),
+            upToDate: !!data.isUpToDate,
+        };
+        if (data.isUpToDate) toastr?.info?.('酒馆报告本扩展已是最新提交，请刷新页面确认当前版本。');
+        else toastr?.success?.(`懒人古法总结已更新${data.shortCommitHash ? `到 ${data.shortCommitHash}` : ''}，请刷新页面应用。`);
+    } catch (err) {
+        installedPluginExtensionCache = null;
+        const msg = String(err?.message || err || '未知错误');
+        updateCheckState = { status: 'update-error', latest, error: msg, commit: '', upToDate: false };
+        toastr?.warning?.(`界面内更新失败：${msg}`);
+    }
+    renderUpdateUi();
+}
+
+/** 更新已拉取后由用户主动点击刷新，不自动打断正在输入 / 编辑的内容 */
+function reloadPageForPluginUpdate() {
+    try { window.location.reload(); }
+    catch { toastr?.info?.('请手动刷新页面以应用更新。'); }
+}
+
 /** 版本检查结果条的内容（全部动态文本都转义） */
 function buildUpdatePanelHtml(state) {
     const status = state?.status || 'idle';
@@ -2966,8 +3174,38 @@ function buildUpdatePanelHtml(state) {
     if (status === 'available') {
         return '<span class="stfs-update-icon"><i class="fa-solid fa-circle-up" aria-hidden="true"></i></span>'
             + `<span class="stfs-update-text">发现新版本 <strong>v${esc(state.latest)}</strong>（当前 v${esc(PLUGIN_VERSION)}）。</span>`
-            + `<a class="stfs-update-link" href="${PLUGIN_REPO_URL}" target="_blank" rel="noopener noreferrer">前往 GitHub 更新 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
-            + '<span class="stfs-update-note">检查只读取远端版本，不会自动安装。请在酒馆的扩展管理中更新插件，然后刷新页面。</span>';
+            + '<div class="stfs-update-actions">'
+            + '<button class="stfs-update-btn" type="button" data-stfs="update-plugin"><i class="fa-solid fa-cloud-arrow-down" aria-hidden="true"></i> 立即更新</button>'
+            + `<a class="stfs-update-link" href="${PLUGIN_REPO_URL}" target="_blank" rel="noopener noreferrer" title="打开 GitHub 仓库">GitHub <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+            + '</div>'
+            + '<span class="stfs-update-note">「立即更新」会通过酒馆官方扩展更新接口（git pull）更新当前 Git 安装；只更新本插件，完成后需手动刷新页面。若没有权限、不是 Git 安装或更新失败，可到扩展管理器更新，或打开 GitHub。</span>';
+    }
+    if (status === 'updating') {
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i></span>'
+            + '<span class="stfs-update-text"><strong>正在更新插件…</strong> 正在通过酒馆拉取最新文件，请稍候。</span>'
+            + '<span class="stfs-update-note">更新期间请不要关闭页面。完成后会出现「刷新页面」按钮；不会自动打断你正在编辑的内容。</span>';
+    }
+    if (status === 'updated') {
+        const commit = state.commit ? `（${esc(state.commit)}）` : '';
+        const msg = state.upToDate
+            ? `酒馆报告本扩展已是最新 Git 提交${commit}，但当前页面仍运行 v${esc(PLUGIN_VERSION)}。请刷新页面；若刷新后仍提示有更新，请到酒馆扩展管理器检查或重新安装。`
+            : `更新完成${commit}，新版本文件已写入。请刷新页面以加载${state.latest ? ` v${esc(state.latest)}` : '新版'}。`;
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-circle-check" aria-hidden="true"></i></span>'
+            + `<span class="stfs-update-text">${msg}</span>`
+            + '<div class="stfs-update-actions">'
+            + '<button class="stfs-update-btn" type="button" data-stfs="reload-page"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> 刷新页面</button>'
+            + `<a class="stfs-update-link" href="${PLUGIN_REPO_URL}" target="_blank" rel="noopener noreferrer" title="打开 GitHub 仓库">GitHub <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+            + '</div>'
+            + '<span class="stfs-update-note">刷新前页面仍由旧版本代码运行；未保存的编辑请先保存。</span>';
+    }
+    if (status === 'update-error') {
+        return '<span class="stfs-update-icon"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></span>'
+            + `<span class="stfs-update-text">界面内更新失败：${esc(state.error || '未知错误')}</span>`
+            + '<div class="stfs-update-actions">'
+            + '<button class="stfs-update-btn" type="button" data-stfs="update-plugin"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> 重试更新</button>'
+            + `<a class="stfs-update-link" href="${PLUGIN_REPO_URL}" target="_blank" rel="noopener noreferrer" title="打开 GitHub 仓库">GitHub <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i></a>`
+            + '</div>'
+            + '<span class="stfs-update-note">如果持续失败：可能不是通过酒馆扩展管理器的 Git 安装、本地有未提交修改 / 冲突，或酒馆版本不支持该接口。请到扩展管理器更新，或前往 GitHub 手动更新。</span>';
     }
     if (status === 'error') {
         return '<span class="stfs-update-icon"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i></span>'
@@ -2983,20 +3221,29 @@ function renderUpdateUi() {
     const state = updateCheckState;
     const btn = modalRoot.querySelector('#stfs_check_update');
     if (btn) {
-        const labels = { idle: '检查更新', checking: '检查中…', latest: '已是最新', available: '有新版本', error: '重试检查' };
+        const labels = {
+            idle: '检查更新', checking: '检查中…', latest: '已是最新', available: '有新版本', error: '重试检查',
+            updating: '更新中…', updated: '待刷新', 'update-error': '更新失败',
+        };
         const label = labels[state.status] || labels.idle;
-        btn.classList.toggle('is-checking', state.status === 'checking');
-        btn.classList.toggle('is-latest', state.status === 'latest');
-        btn.classList.toggle('has-update', state.status === 'available');
-        btn.classList.toggle('is-error', state.status === 'error');
-        btn.disabled = state.status === 'checking';
+        const checking = state.status === 'checking';
+        const updating = state.status === 'updating';
+        const updated = state.status === 'updated';
+        btn.classList.toggle('is-checking', checking || updating);
+        btn.classList.toggle('is-latest', state.status === 'latest' || updated);
+        btn.classList.toggle('has-update', state.status === 'available' || updating || state.status === 'update-error');
+        btn.classList.toggle('is-error', state.status === 'error' || state.status === 'update-error');
+        btn.disabled = checking || updating || updated;
         const action = btn.querySelector('#stfs_update_action');
         if (action) action.textContent = label;
-        btn.title = state.status === 'available' ? `发现新版本 v${state.latest}，点击重新检查`
+        btn.title = updated ? '插件文件已拉取，请刷新页面以应用更新'
+            : state.status === 'available' ? `发现新版本 v${state.latest}，点击重新检查`
+                : updating ? '正在通过酒馆更新插件…'
+                    : state.status === 'update-error' ? '界面内更新失败，点击版本号可重新检查更新'
             : state.status === 'latest' ? `当前已是最新版本 v${PLUGIN_VERSION}，点击重新检查`
-                : state.status === 'checking' ? '正在检查 GitHub 上的最新版本…'
-                    : state.status === 'error' ? '上次检查失败，点击重试'
-                        : '点击检查 GitHub 上是否有新版本（只检查，不自动安装）';
+                    : checking ? '正在检查 GitHub 上的最新版本…'
+                        : state.status === 'error' ? '上次检查失败，点击重试'
+                            : '点击检查 GitHub 上是否有新版本；发现新版后可在界面内立即更新';
         btn.setAttribute('aria-label', `懒人古法总结 v${PLUGIN_VERSION}：${label}`);
     }
     const panel = modalRoot.querySelector('#stfs_update_panel');
@@ -3014,7 +3261,7 @@ function renderUpdateUi() {
 
 /** 点击版本号：查询 GitHub 上的最新版本，只提示、不自动下载或安装 */
 async function checkForUpdates() {
-    if (updateCheckState.status === 'checking') return;
+    if (['checking', 'updating', 'updated'].includes(updateCheckState.status)) return;
     updateCheckState = { status: 'checking', latest: '', error: '' };
     renderUpdateUi();
     try {
@@ -4076,6 +4323,8 @@ function bindModalEvents(root) {
             const a = d.dataset.stfs;
             if (a === 'close') closeModal();
             else if (a === 'check-update') void checkForUpdates();
+            else if (a === 'update-plugin') void updatePluginInPlace();
+            else if (a === 'reload-page') reloadPageForPluginUpdate();
             else if (a === 'fill-missing') fillMissing();
             else if (a === 'resync' || a === 'resync2') void doResync(true);
             else if (a === 'merge-selected') mergeSelected();
@@ -4169,8 +4418,8 @@ function bindModalEvents(root) {
                 if (mi) mi.value = el.value;
             } break;
             case 'stfs_s_saved_profile': applyApiProfile(el.value); break;
-            case 'stfs_s_maxtokens': s.max_tokens = Math.max(64, Number(el.value) || 800); saveSettings(); break;
-            case 'stfs_s_temp': s.temperature = Math.min(2, Math.max(0, Number(el.value))); saveSettings(); break;
+            case 'stfs_s_maxtokens': s.max_tokens = configuredSummaryMaxTokens({ max_tokens: el.value }); saveSettings(); break;
+            case 'stfs_s_temp': s.temperature = configuredSummaryTemperature({ temperature: el.value }); saveSettings(); break;
             case 'stfs_s_timeout': s.api_timeout_sec = Math.max(5, Math.min(3600, Number(el.value) || 180)); saveSettings(); break;
             default: break;
         }

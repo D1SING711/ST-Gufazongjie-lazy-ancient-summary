@@ -288,11 +288,13 @@ body.stfs-modal-open {
     background: rgba(111, 207, 154, 0.11);
 }
 
-.stfs-update-panel.is-available {
+.stfs-update-panel.is-available,
+.stfs-update-panel.is-updated {
     background: rgba(111, 207, 154, 0.16);
 }
 
-.stfs-update-panel.is-error {
+.stfs-update-panel.is-error,
+.stfs-update-panel.is-update-error {
     background: rgba(224, 108, 108, 0.1);
 }
 
@@ -305,15 +307,18 @@ body.stfs-modal-open {
 }
 
 .stfs-update-panel.is-latest .stfs-update-icon,
-.stfs-update-panel.is-available .stfs-update-icon {
+.stfs-update-panel.is-available .stfs-update-icon,
+.stfs-update-panel.is-updated .stfs-update-icon {
     color: var(--stfs-ok);
 }
 
-.stfs-update-panel.is-error .stfs-update-icon {
+.stfs-update-panel.is-error .stfs-update-icon,
+.stfs-update-panel.is-update-error .stfs-update-icon {
     color: var(--stfs-danger);
 }
 
-.stfs-update-panel.is-checking .stfs-update-icon i {
+.stfs-update-panel.is-checking .stfs-update-icon i,
+.stfs-update-panel.is-updating .stfs-update-icon i {
     animation: stfs-version-spin 0.9s linear infinite;
 }
 
@@ -321,6 +326,51 @@ body.stfs-modal-open {
     flex: 1 1 220px;
     min-width: 0;
     overflow-wrap: anywhere;
+}
+
+.stfs-update-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
+.stfs-update-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid var(--stfs-ok);
+    border-radius: 7px;
+    background: var(--stfs-ok);
+    color: #102018;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: filter 0.15s ease;
+}
+
+.stfs-update-btn:hover {
+    filter: brightness(1.08);
+}
+
+.stfs-update-btn:focus-visible {
+    outline: 2px solid var(--stfs-accent);
+    outline-offset: 2px;
+}
+
+.stfs-update-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.stfs-update-btn i {
+    font-size: 11px;
 }
 
 .stfs-update-link {
