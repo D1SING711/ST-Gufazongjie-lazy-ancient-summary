@@ -1,5 +1,5 @@
 // @ts-nocheck
-// 懒人古法总结 v1.12.0（完全独立、无任何其它扩展依赖）
+// 懒人古法总结 v1.13.0（完全独立、无任何其它扩展依赖）
 //
 // 功能：
 //  - 摘要按楼层独立：每层 AI 回复可生成一条摘要（以楼层号标识，如 #28），保存在「摘要库存」
@@ -16,7 +16,7 @@ const MAX_TRANSCRIPT_CHARS = 60000;
 const LAUNCHER_ID = 'stfs_launcher';
 const DRAWER_HOST_ID = 'stfs-settings-host';
 const OVERLAY_ID = 'stfs_overlay';
-const PLUGIN_VERSION = '1.12.0'; // 发布时与 manifest.json 的 version 保持一致
+const PLUGIN_VERSION = '1.13.0'; // 发布时与 manifest.json 的 version 保持一致
 const PLUGIN_REPO = 'D1SING711/ST-Gufazongjie-lazy-ancient-summary';
 const PLUGIN_REPO_URL = `https://github.com/${PLUGIN_REPO}`;
 const UPDATE_MANIFEST_API_URL = `https://api.github.com/repos/${PLUGIN_REPO}/contents/manifest.json?ref=main`;
@@ -24,6 +24,17 @@ const UPDATE_MANIFEST_RAW_URL = `https://raw.githubusercontent.com/${PLUGIN_REPO
 const UPDATE_CHECK_TIMEOUT_MS = 12000;
 const DEFAULT_MAX_TOKENS = 30000;
 const DEFAULT_TEMPERATURE = 1;
+const DEFAULT_BATCH_SIZE = 3; // N 层合并摘要：每批 AI 楼层数默认 3
+const MIN_BATCH_SIZE = 2;
+const MAX_BATCH_SIZE = 100;
+
+/** N 层合并摘要的批大小：非法值回退默认 3，并夹到 2–100 的整数 */
+function normalizeBatchSize(value) {
+    if (value === undefined || value === null || String(value).trim() === '') return DEFAULT_BATCH_SIZE;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return DEFAULT_BATCH_SIZE;
+    return Math.min(MAX_BATCH_SIZE, Math.max(MIN_BATCH_SIZE, Math.floor(n)));
+}
 
 const log = (...a) => console.log('[古法摘要]', ...a);
 const warn = (...a) => console.warn('[古法摘要]', ...a);
@@ -316,6 +327,7 @@ const LEGACY_TIME_ANCHOR_PROMPT = buildTimeAnchorPromptText('bbs_start', 'bbs_en
 let ctx = null;             // getContext() 结果
 let busy = false;           // 摘要工作（总结/合并/重建）进行中
 let busyLabel = '';
+let busyIsAutoBatch = false; // 当前 busy 是后台自动 N 层合并摘要（此时允许用户先把消息发送进队列）
 let chatSaving = false;
 let chatSaveTimer = 0;
 let modalRoot = null;
@@ -335,6 +347,8 @@ let summaryFilter = 'all';        // 摘要筛选：all | stale | failed | manua
 let undoSnapshot = null;          // 上一次可撤销操作的快照（内存级；切换聊天即清除）
 let updateCheckState = { status: 'idle', latest: '', error: '' }; // idle | checking | latest | available | error | updating | updated | update-error
 let installedPluginExtensionCache = null; // 酒馆扩展管理器里与当前插件匹配的安装（discover + manifest 核验后缓存）
+let modalViewportRaf = 0;         // 视觉视口同步的 rAF 句柄（弹窗打开时才调度）
+let modalViewportBound = false;   // resize / visualViewport 监听是否已绑定
 
 /**
  * 重新调用 window.SillyTavern.getContext() 取最新上下文。
@@ -376,6 +390,8 @@ function settings() {
         scan: false,            // 是否参与世界书扫描
         include_first: false,   // 保护第 0 楼（角色问候语）不折叠（默认否）
         auto_floor: true,       // 发送新消息时自动总结上一楼 AI 回复（重新生成 / 继续生成不触发）
+        batch_auto: false,      // 可选：N 层合并摘要（默认关；开启后代替每层自动总结，等完整 N 个未摘要 AI 楼层离开保留窗口后自动总结原文）
+        batch_size: DEFAULT_BATCH_SIZE, // 每批合并的 AI 楼层数 N（默认 3）
         timeline: true,         // 摘要附带时间线（剧情内时间标注 + 楼层发送时间）
         time_anchor: true,      // 正文时间锚点：给正文生成发系统消息，要求 AI 在回复首尾输出 <time_start>/<time_end> 时间标签（需 timeline 开启；默认开）
         anchor_regex_hide: true, // 自动在酒馆「正则」里注册一条仅显示（markdownOnly）的全局脚本，隐藏正文里的 <time_start>/<time_end> 标签（兼容旧 <bbs_start>/<bbs_end>）
@@ -859,6 +875,32 @@ function missingAiFloors() {
         if (!covered && isAiFloor(chat[i])) out.push(i);
     }
     return out;
+}
+
+/**
+ * 取下一条可自动合并的批次：只从「已经离开保留窗口」的折叠区里找连续 N 个没有摘要的 AI 楼层。
+ * - 必须凑满 N 个，未满不会提前摘要；
+ * - 遇到已有摘要条目就断开，绝不把已有摘要或仍在保留窗口里的楼层卷进来；
+ * - 返回 { from, to, floors, size }，from/to 是这一批最早/最晚 AI 楼层的闭区间（中间的用户楼层一起取原文）。
+ */
+function nextAutoBatchRange() {
+    const s = settings();
+    if (!s.enabled || !s.batch_auto) return null;
+    const size = normalizeBatchSize(s.batch_size);
+    const fold = foldRange();
+    if (!fold) return null;
+    const chat = ctx?.chat || [];
+    const run = [];
+    for (let i = fold.from; i <= fold.to; i++) {
+        if (coveringEntry(i)) { run.length = 0; continue; }
+        if (!isAiFloor(chat[i])) continue;
+        run.push(i);
+        if (run.length >= size) {
+            const floors = run.slice(0, size);
+            return { from: floors[0], to: floors[floors.length - 1], floors, size };
+        }
+    }
+    return null;
 }
 
 /** 需要留在保留窗口里的楼层（从 keepStart 起），用于提示/日志 */
@@ -1685,6 +1727,55 @@ async function summarizeRawFloors(from, to, { transcript = null, requestedTo = t
     return text;
 }
 
+/** 记录自动批次失败（每个参与的 AI 楼层都标 ⚠；下次自动触发会重试同一批） */
+function markAutoBatchFailure(floors, error) {
+    try {
+        const st = store();
+        if (!st) return;
+        if (!st.failures || typeof st.failures !== 'object') st.failures = {};
+        const message = String(error?.message || error || '未知错误').slice(0, 300);
+        const at = Date.now();
+        for (const f of floors) st.failures[f] = { message, at };
+        saveMeta();
+        updateAllUi();
+    } catch { /* noop */ }
+}
+
+/**
+ * 自动 N 层合并摘要：等完整 N 个未摘要 AI 楼层已经落到保留窗口之外（折叠区），
+ * 再把这 N 层（含中间用户消息）的原文一次总结成一条合并摘要。
+ * 每次调用最多完成一批；失败只记录失败标记，不写入半成品，后续事件会自动重试。
+ */
+async function runAutoBatchSummary() {
+    if (busy) return false;
+    refreshCtx();
+    if (!ctx || !settings().enabled || !settings().batch_auto) return false;
+    const batch = nextAutoBatchRange();
+    if (!batch) return false;
+    const mdRef = ctx.chatMetadata;
+    busy = true;
+    busyIsAutoBatch = true;
+    busyLabel = `正在自动合并 #${batch.from}–#${batch.to}（${batch.size} 层 AI 原文）…`;
+    updateAllUi();
+    try {
+        const info = buildTranscriptInfo(batch.from, batch.to);
+        if (info.truncated) {
+            throw new Error(`本批 #${batch.from}–#${batch.to} 的原文约 ${info.sourceChars} 字，超过单次发送上限（${MAX_TRANSCRIPT_CHARS} 字符）。不会生成不完整的摘要；请调小每次合并的楼层数 N，或先用「总结原文」处理后手动调整`);
+        }
+        await summarizeRawFloors(batch.from, batch.to, { transcript: info, requestedTo: batch.to });
+        return true;
+    } catch (e) {
+        if (ctx?.chatMetadata === mdRef) markAutoBatchFailure(batch.floors, e);
+        toastr?.warning?.(`自动合并 #${batch.from}–#${batch.to}（${batch.size} 层）失败：${String(e?.message || e)}。本次未写入摘要，后续触发会自动重试。`);
+        return false;
+    } finally {
+        busy = false;
+        busyIsAutoBatch = false;
+        busyLabel = '';
+        updateAllUi();
+    }
+}
+
 /**
  * 合并栏「总结原文」按钮：解析输入的范围、提示替换与长度限制，然后调用模型直接总结原始对话。
  * 例：输入 0-30 → 一次总结 #0–#30 的原文并生成一条覆盖该范围的合并总结，无需逐层摘要。
@@ -2128,13 +2219,18 @@ function consumeNewUserSend(type) {
 function attemptSend() {
     refreshCtx();
     if (!ctx || !settings().enabled) return false;
+    const s = settings();
     if (busy) {
-        toastr?.warning?.(busyLabel
-            ? `摘要工作还没完成（${busyLabel}），请稍候再发送。`
-            : '摘要工作还没完成，请稍候再发送。');
-        return true;
+        // 后台自动 N 层合并期间不拦截输入：先把消息发进队列，接下来的生成拦截器会等摘要完成后继续。
+        if (!(busyIsAutoBatch && s.batch_auto)) {
+            toastr?.warning?.(busyLabel
+                ? `摘要工作还没完成（${busyLabel}），请稍候再发送。`
+                : '摘要工作还没完成，请稍候再发送。');
+            return true;
+        }
     }
-    if (!settings().auto_floor) return false;
+    if (s.batch_auto) return false; // N 层合并模式有独立的自动触发逻辑，不再走「每层一条」的发送前补摘
+    if (!s.auto_floor) return false;
 
     const st = store();
     if (!st) return false;
@@ -2277,9 +2373,15 @@ globalThis.stFloorSummaryInterceptor = async (chat, contextSize, abort, type) =>
         } catch (e) { console.warn('[古法摘要] 同步折叠失败', e); }
 
         // 自动补摘只在「发送新消息」时执行；重新生成 / 切换回复 / 继续生成只同步折叠与注入
-        if (settings().auto_floor && isNewUserSend) {
-            const go = await runPreSendSummaries();
-            if (go === false) { abort?.(true); return; }
+        const sNow = settings();
+        if (isNewUserSend && (sNow.batch_auto || sNow.auto_floor)) {
+            if (sNow.batch_auto) {
+                // 只处理已离开保留窗口、且凑满 N 个的连续未摘要 AI 楼层；未凑满不调用模型
+                await runAutoBatchSummary();
+            } else {
+                const go = await runPreSendSummaries();
+                if (go === false) { abort?.(true); return; }
+            }
         }
         injectSummary();
         recordInjectionSnapshot(); // 记录「上一次注入」的 token 快照（本次真正构建提示词前）
@@ -2299,6 +2401,8 @@ function onNewAiMessage() {
             validateEntries();
             injectSummary();
             updateAllUi();
+            // 新 AI 回复把一批楼层挤出保留窗口后立即后台触发；页面关闭前没触发成功的话，下次发送前还会兜底检查
+            if (settings().batch_auto) await runAutoBatchSummary();
         } catch (e) { warn('处理新消息失败', e); }
     }, 1000);
 }
@@ -2369,6 +2473,7 @@ function registerEvents() {
                 validateEntries();
                 injectSummary();
                 updateAllUi();
+                if (settings().batch_auto) void runAutoBatchSummary();
             } catch (e) { warn('切换聊天后刷新失败', e); }
         }, 300);
     });
@@ -2379,7 +2484,10 @@ function registerEvents() {
         try { syncAnchorRegexScript(false); } catch { /* noop */ }
         injectSummary();
         void syncHidden({ commit: true })
-            .then(() => { validateEntries(); injectSummary(); updateAllUi(); });
+            .then(() => {
+                validateEntries(); injectSummary(); updateAllUi();
+                if (settings().batch_auto) void runAutoBatchSummary();
+            });
     });
 }
 
@@ -2406,7 +2514,7 @@ const DRAWER_HTML = `
             <button id="stfs_open_btn" class="menu_button menu_button_icon" type="button"><i class="fa-solid fa-scroll"></i><span>打开摘要库存</span></button>
             <button id="stfs_drawer_update" class="menu_button menu_button_icon" type="button"><i class="fa-solid fa-wand-magic-sparkles"></i><span>补齐缺失摘要</span></button>
         </div>
-        <small class="stfs-drawer-note">摘要按楼层独立保存在「摘要库存」里（#N）。下一次发送新消息时，会自动总结上一楼的 AI 回复（重新生成 / 继续生成不会触发）；摘要未完成时会拦住发送并提示。在面板里可以编辑、重新生成，或勾选多条合并成「合并总结」。</small>
+        <small class="stfs-drawer-note">摘要保存在「摘要库存」里。设置里可选择自动方式：默认「每层一条」会在发送新消息时总结上一楼 AI 回复；可选「N 层合并摘要」则等保留窗口外凑满 N 个未摘要 AI 楼层后，自动把原文一次总结成一条。在面板里可以编辑、重新生成，或手动合并多条摘要。</small>
     </div>
 </div>`;
 
@@ -2645,6 +2753,7 @@ const MODAL_HTML = `
         <div class="stfs-checks">
             <label class="stfs-check"><input id="stfs_s_first" type="checkbox" /> <span>保护第 0 楼（问候语不折叠）</span></label>
             <label class="stfs-check"><input id="stfs_s_auto_floor" type="checkbox" /> <span>发送前自动总结上一楼 AI 回复</span></label>
+            <label class="stfs-check"><input id="stfs_s_batch_auto" type="checkbox" /> <span>N 层合并摘要（可选；开启后代替上面的每层自动总结）</span></label>
             <label class="stfs-check"><input id="stfs_s_timeline" type="checkbox" /> <span>摘要附带时间线（剧情内时间写在摘要开头）</span></label>
             <label class="stfs-check" id="stfs_time_anchor_wrap" title="给正文生成发一条系统消息：要求 AI 在每次回复正首尾输出 time_start / time_end 时间标签"><input id="stfs_s_time_anchor" type="checkbox" /> <span>正文时间锚点（给正文 API 发系统消息：回复首尾加 &lt;time_start&gt;/&lt;time_end&gt; 时间标签）</span></label>
             <label class="stfs-check" id="stfs_anchor_regex_wrap" title="在酒馆「正则」里注册一条全局脚本（仅显示，markdownOnly）：隐藏正文里的 time_start / time_end 时间标签（旧 bbs_ 标签也兼容）"><input id="stfs_s_anchor_regex_hide" type="checkbox" /> <span>用正则隐藏正文里的时间锚点标签（自动注册到酒馆「正则」；仅显示、不改提示词）</span></label>
@@ -2653,7 +2762,15 @@ const MODAL_HTML = `
             <label class="stfs-check"><input id="stfs_s_scan" type="checkbox" /> <span>摘要参与世界书扫描</span></label>
             <label class="stfs-check"><input id="stfs_s_inject_warn" type="checkbox" /> <span>注入体量预警（摘要注入占上下文比例超过阈值时提醒）</span></label>
         </div>
+        <div class="stfs-batch-config" id="stfs_batch_config" hidden>
+            <div class="stfs-field">
+                <label for="stfs_s_batch_size">每次合并的 AI 楼层数 N（默认 3）</label>
+                <input id="stfs_s_batch_size" type="number" min="2" max="100" step="1" />
+                <p class="stfs-help">只在完整的 N 个未摘要 AI 楼层已经落到「保留窗口」之外后，自动把这些楼层的原文（含中间的用户消息）一次总结成一条摘要。仍在保留窗口里的楼层不会提前摘要；未凑满 N 个不会调用模型。</p>
+            </div>
+        </div>
         <p class="stfs-help">开启「发送前自动总结上一楼」后：只有发送新消息时才会补摘——你的消息照常发出，插件先补完所需摘要再把它交给 AI（补摘失败会放行并标注 ⚠，下次发送新消息时自动重试）；点「下一条回复（重新生成）」、重新生成或继续生成不会触发自动补摘。开启「时间线」后：摘要从剧情内时间起头（形如【2086/8/30 07:40 - 18:15】内容……）；关闭则摘要不含时间线。</p>
+        <p class="stfs-help">开启「N 层合并摘要」后：它会接管自动摘要，上述「每层自动总结」暂时不生效（旧设置保留，关闭本项后会恢复）。新 AI 回复把一批楼层挤出保留窗口、且叠够 N 个连续未摘要 AI 楼层时，插件会在后台调用一次「原文范围总结」，生成一条覆盖这 N 层的合并摘要；也可以下一轮发送前兜底检查。失败不会写入摘要，⚠ 标记并在后续触发时重试；若单批原文超过 60000 字符上限会报错而不生成不完整摘要，请调小 N。没有手动触发按钮。</p>
         <p class="stfs-help">「摘要时读取当前上下文」：关闭时每层摘要只读本楼原文（+ 上一层用户消息作参考）；开启后在摘要提示词里附上「目标楼层之前的摘要 + 截至目标楼层为止的可见楼层原文」（只从要摘要的楼层往前读，<b>不读后面的楼层</b>）。被折叠隐藏的楼层不读取，也不包含角色卡等内容（世界书见下面的「摘要时读取世界书」开关）；所有副 API 模式都一样。会多一些 token 消耗。</p>
         <p class="stfs-help">「摘要时读取世界书」：开启后，摘要请求会附带按当前可见楼层文本扫描命中的世界书条目（调用酒馆 getWorldInfoPrompt，dry run 不触发事件）；关闭则不读。带入的设定文本也会算进「上次摘要请求」的 token 里。</p>
 
@@ -2902,6 +3019,54 @@ function applyTheme() {
         const t = STFS_THEMES.includes(settings().theme) ? settings().theme : 'default';
         if (modalRoot) modalRoot.setAttribute('data-stfs-theme', t);
     } catch { /* noop */ }
+}
+
+/**
+ * 手机浏览器弹出软键盘 / 双指缩放时，layout viewport 不变而 visualViewport 会缩小或平移；
+ * position:fixed; inset:0 只跟 layout viewport，会让弹窗标题栏和关闭按钮跑出可见区域。
+ * 有 visualViewport 时把它钉在可见区域，并让弹窗高度按可见区域约束。
+ */
+function syncModalViewport() {
+    if (!modalRoot) return;
+    const vv = window.visualViewport;
+    if (!vv || modalRoot.hidden) {
+        modalRoot.classList.remove('stfs-vv-synced');
+        return;
+    }
+    const top = Math.max(0, Math.round(Number(vv.offsetTop) || 0));
+    const left = Math.max(0, Math.round(Number(vv.offsetLeft) || 0));
+    const width = Math.max(1, Math.round(Number(vv.width) || 0));
+    const height = Math.max(1, Math.round(Number(vv.height) || 0));
+    modalRoot.style.setProperty('--stfs-vv-top', `${top}px`);
+    modalRoot.style.setProperty('--stfs-vv-left', `${left}px`);
+    modalRoot.style.setProperty('--stfs-vv-width', `${width}px`);
+    modalRoot.style.setProperty('--stfs-vv-height', `${height}px`);
+    modalRoot.classList.add('stfs-vv-synced');
+}
+
+function scheduleModalViewportSync() {
+    if (!modalRoot || modalRoot.hidden || modalViewportRaf) return;
+    const run = () => { modalViewportRaf = 0; syncModalViewport(); };
+    modalViewportRaf = typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(run)
+        : setTimeout(run, 16);
+}
+
+function bindModalViewportGuards() {
+    if (modalViewportBound) return;
+    modalViewportBound = true;
+    const schedule = () => scheduleModalViewportSync();
+    try {
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('resize', schedule, { passive: true });
+            window.addEventListener('orientationchange', schedule, { passive: true });
+        }
+        const vv = window.visualViewport;
+        if (vv && typeof vv.addEventListener === 'function') {
+            vv.addEventListener('resize', schedule, { passive: true });
+            vv.addEventListener('scroll', schedule, { passive: true });
+        }
+    } catch { /* 无法监听时仍保留 CSS 的 inset:0 + 百分比高度兜底 */ }
 }
 
 /* ---------- 版本号与检查更新 ---------- */
@@ -3290,6 +3455,7 @@ function ensureModal() {
     bindModalEvents(overlay);
     applyTheme();
     renderUpdateUi();
+    bindModalViewportGuards();
     return overlay;
 }
 
@@ -3299,6 +3465,7 @@ function openModal(tab = 'cards', opts = {}) {
     ensureModal();
     modalRoot.hidden = false;
     document.body.classList.add('stfs-modal-open');
+    syncModalViewport();
     switchTab(tab || 'cards');
     updateAllUi();
     if (opts.highlightCard) highlightCard(opts.highlightCard);
@@ -3307,6 +3474,7 @@ function openModal(tab = 'cards', opts = {}) {
 function closeModal() {
     if (!modalRoot) return;
     modalRoot.hidden = true;
+    modalRoot.classList.remove('stfs-vv-synced');
     document.body.classList.remove('stfs-modal-open');
     dirtyEntries.clear();
 }
@@ -4031,7 +4199,9 @@ function refreshOverview() {
         : '跟随主 API';
     const settingRows = [
         row('副 API 模式', modeLabel),
-        row('发送前自动总结', s.auto_floor ? '开' : '关'),
+        row('自动摘要方式', s.batch_auto
+            ? `每 ${normalizeBatchSize(s.batch_size)} 层合并原文（已接管每层自动总结）`
+            : (s.auto_floor ? '发送前每层一条' : '关')),
         row('时间线', s.timeline ? '开' : '关'),
         row('正文时间锚点', s.time_anchor ? (s.timeline ? '开' : '开（需先开启时间线）') : '关'),
         row('读取当前上下文', s.use_context ? '开' : '关'),
@@ -4080,6 +4250,8 @@ function syncSettingsForm() {
     setVal('#stfs_s_role', s.role);
     setChk('#stfs_s_first', s.include_first);
     setChk('#stfs_s_auto_floor', s.auto_floor);
+    setChk('#stfs_s_batch_auto', s.batch_auto);
+    setVal('#stfs_s_batch_size', normalizeBatchSize(s.batch_size));
     setChk('#stfs_s_timeline', s.timeline);
     setChk('#stfs_s_time_anchor', s.time_anchor);
     setChk('#stfs_s_anchor_regex_hide', s.anchor_regex_hide);
@@ -4127,6 +4299,14 @@ function syncSettingsVisibility() {
     if (tw) tw.hidden = !s.timeline;
     const aw = modalRoot.querySelector('#stfs_anchor_regex_wrap');
     if (aw) aw.hidden = !s.timeline;
+    // N 层合并摘要开启时，每层自动总结暂时停用（设置值保留，关闭 N 层模式后恢复）
+    const af = modalRoot.querySelector('#stfs_s_auto_floor');
+    if (af) {
+        af.disabled = !!s.batch_auto;
+        af.closest?.('label')?.classList.toggle('is-disabled', !!s.batch_auto);
+    }
+    const bc = modalRoot.querySelector('#stfs_batch_config');
+    if (bc) bc.hidden = !s.batch_auto;
     refreshApiProfilesUi();
 }
 
@@ -4232,7 +4412,7 @@ function updateDrawerUi() {
     const hidden = fold ? (fold.to - fold.from + 1) : 0;
     const n = st?.entries?.length || 0;
     const missing = missingAiFloors().length;
-    status.textContent = `共 ${chat.length} 楼 · 已折叠 ${hidden} 楼${hidden ? `（第 ${fold.from}–${fold.to} 楼）` : ''} · 摘要库存 ${n} 条${missing ? ` · 未摘要 ${missing} 层` : ''}${busy ? ' · ' + (busyLabel || '生成中…') : ''}`;
+    status.textContent = `共 ${chat.length} 楼 · 已折叠 ${hidden} 楼${hidden ? `（第 ${fold.from}–${fold.to} 楼）` : ''} · 摘要库存 ${n} 条${missing ? ` · 未摘要 ${missing} 层` : ''}${s.batch_auto ? ` · N层合并开（N=${normalizeBatchSize(s.batch_size)}）` : ''}${busy ? ' · ' + (busyLabel || '生成中…') : ''}`;
 }
 
 /** 更新「快捷开关」按钮 / 入口的暂停状态显示 */
@@ -4378,6 +4558,17 @@ function bindModalEvents(root) {
             case 'stfs_s_keep': s.keep_recent_ai = Math.max(1, Number(el.value) || 1); void afterSettingChanged(true); break;
             case 'stfs_s_first': s.include_first = el.checked; void afterSettingChanged(true); break;
             case 'stfs_s_auto_floor': s.auto_floor = el.checked; saveSettings(); updateAllUi(); break;
+            case 'stfs_s_batch_auto':
+                s.batch_auto = el.checked; saveSettings(); syncSettingsVisibility(); updateAllUi();
+                if (s.batch_auto) {
+                    toastr?.info?.(`已开启 N 层合并摘要：等保留窗口外凑满 ${normalizeBatchSize(s.batch_size)} 个未摘要 AI 楼层后自动总结为一条`);
+                    void runAutoBatchSummary();
+                }
+                break;
+            case 'stfs_s_batch_size':
+                s.batch_size = normalizeBatchSize(el.value); el.value = s.batch_size; saveSettings(); updateAllUi();
+                if (s.batch_auto) void runAutoBatchSummary();
+                break;
             case 'stfs_s_timeline': s.timeline = el.checked; saveSettings(); injectSummary(); updateAllUi(); syncSettingsVisibility(); break;
             case 'stfs_s_time_anchor': s.time_anchor = el.checked; saveSettings(); injectSummary(); updateAllUi(); break;
             case 'stfs_s_anchor_regex_hide': {
@@ -4612,6 +4803,7 @@ async function afterSettingChanged(resync) {
     injectSummary();
     try { syncAnchorRegexScript(true); } catch { /* noop */ }
     updateAllUi();
+    if (settings().batch_auto) void runAutoBatchSummary();
 }
 
 /* ------------------------------------------------------------------ */
@@ -4645,6 +4837,7 @@ function init() {
             validateEntries();
             injectSummary();
             updateAllUi();
+            if (settings().batch_auto) void runAutoBatchSummary();
         });
         updateAllUi();
         log('初始化完成');
